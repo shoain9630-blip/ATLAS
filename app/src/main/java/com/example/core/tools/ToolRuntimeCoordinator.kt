@@ -87,6 +87,7 @@ class ToolRuntimeCoordinator(
 ) {
     val registry = ToolRegistry()
     private val audit = SharedPreferencesToolAuditSink(context)
+    private val customPrefs = context.applicationContext.getSharedPreferences("atlas_custom_tool_registry", Context.MODE_PRIVATE)
     private val engine = ToolExecutionEngine(
         registry, RiskBasedToolPermissionPolicy(), SharedPreferencesToolApprovalStore(context), audit
     )
@@ -101,6 +102,7 @@ class ToolRuntimeCoordinator(
     init {
         require(userId.isNotBlank()) { "Authenticated user is required for the tool runtime." }
         WorkspaceTools.register(registry).getOrThrow()
+        restoreCustomWorkspaceReaders()
         _tools.value = registry.discover()
         registry.discover().forEach(::connectToolToQueen)
     }
@@ -116,6 +118,63 @@ class ToolRuntimeCoordinator(
             _tools.value = registry.discover()
         }
         return result
+    }
+
+    /** Registers a persistent, read-only alias to one existing workspace text file. */
+    fun registerCustomWorkspaceReader(name: String, rawPath: String): Result<ToolDefinition> = runCatching {
+        val cleanName = name.trim().take(80)
+        require(cleanName.isNotBlank()) { "Custom tool name is required." }
+        val slug = cleanName.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').take(40)
+        require(slug.isNotBlank()) { "Custom tool name must contain letters or numbers." }
+        val relative = rawPath.trim().removePrefix("/workspace/").removePrefix("/")
+        require(relative.isNotBlank() && relative.split('/').none { it == ".." }) { "Choose a file inside /workspace." }
+        val root = workspaceRoot.canonicalFile
+        val target = File(root, relative).canonicalFile
+        require(target.path.startsWith(root.path + File.separator) && target.isFile && target.canRead()) {
+            "Custom reader must point to a readable file inside /workspace."
+        }
+        val definition = ToolDefinition(
+            id = "custom.workspace.read." + slug,
+            name = cleanName,
+            description = "Read-only custom tool for the approved workspace file " + relative,
+            category = "custom",
+            risk = ToolRisk.READ_ONLY,
+            custom = true
+        )
+        val executor = ToolExecutor { context, _ -> runCatching {
+            val currentRoot = context.workspaceRoot.canonicalFile
+            val current = File(currentRoot, relative).canonicalFile
+            require(current.path.startsWith(currentRoot.path + File.separator) && current.isFile && current.canRead()) {
+                "Custom tool target is no longer a readable workspace file."
+            }
+            current.readText().take(32_000)
+        } }
+        registry.replaceCustom(definition, executor).getOrThrow()
+        connectToolToQueen(definition)
+        _tools.value = registry.discover()
+        persistCustomWorkspaceReader(cleanName, relative, definition.id)
+        definition
+    }
+
+    private fun restoreCustomWorkspaceReaders() {
+        val saved = runCatching { JSONArray(customPrefs.getString(KEY_CUSTOM_READERS, "[]")) }.getOrDefault(JSONArray())
+        for (index in 0 until saved.length()) {
+            val item = saved.optJSONObject(index) ?: continue
+            registerCustomWorkspaceReader(item.optString("name"), item.optString("path"))
+        }
+    }
+
+    private fun persistCustomWorkspaceReader(name: String, path: String, id: String) {
+        val saved = runCatching { JSONArray(customPrefs.getString(KEY_CUSTOM_READERS, "[]")) }.getOrDefault(JSONArray())
+        val next = JSONArray()
+        for (index in 0 until saved.length()) {
+            val item = saved.optJSONObject(index) ?: continue
+            if (item.optString("id") != id) next.put(item)
+        }
+        next.put(JSONObject().put("name", name).put("path", path).put("id", id))
+        check(customPrefs.edit().putString(KEY_CUSTOM_READERS, next.toString()).commit()) {
+            "Could not persist custom tool registration."
+        }
     }
 
     suspend fun submit(toolId: String, arguments: Map<String, String>): ToolExecutionResult {
@@ -186,6 +245,10 @@ class ToolRuntimeCoordinator(
                 return ToolResult(result.success, result.output, result.error.orEmpty())
             }
         })
+    }
+
+    private companion object {
+        const val KEY_CUSTOM_READERS = "custom_workspace_readers"
     }
 }
 

@@ -612,6 +612,14 @@ class AtlasViewModel(
         _statusBanner.value = if (toolRuntime.deny(requestId)) "Tool request denied; no action was executed." else "Approval request is no longer available."
     }
 
+    fun registerCustomWorkspaceReader(name: String, path: String) {
+        val result = toolRuntime.registerCustomWorkspaceReader(name, path)
+        _statusBanner.value = result.fold(
+            { "Custom read-only tool registered: " + it.name },
+            { it.message ?: "Custom tool registration failed." }
+        )
+    }
+
     fun scheduleToolWorkflow(uniqueName: String, steps: List<ToolWorkflowStep>, intervalMinutes: Long): UUID? = runCatching {
         toolWorkflowScheduler.enqueuePeriodic(uniqueName, userId, prefs.workspaceRoot, steps, intervalMinutes)
     }.onFailure { _statusBanner.value = it.message ?: "Could not schedule workflow." }.getOrNull()

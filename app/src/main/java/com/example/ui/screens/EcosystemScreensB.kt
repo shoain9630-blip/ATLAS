@@ -435,6 +435,8 @@ private fun ToolRuntimePanel(viewModel: AtlasViewModel) {
     val history by viewModel.toolExecutionHistory.collectAsStateWithLifecycle()
     var path by remember { mutableStateOf(".") }
     var content by remember { mutableStateOf("") }
+    var customName by remember { mutableStateOf("") }
+    var customPath by remember { mutableStateOf("") }
     AtlasCard {
         Text("QUEEN Tool Registry", style = MaterialTheme.typography.titleMedium)
         Text(tools.size.toString() + " allowlisted tools • writes and destructive actions require approval", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -446,6 +448,14 @@ private fun ToolRuntimePanel(viewModel: AtlasViewModel) {
             OutlinedButton(onClick = { viewModel.submitToolRequest("workspace.read", mapOf("path" to path)) }, enabled = path.isNotBlank()) { Text("Read") }
             OutlinedButton(onClick = { viewModel.submitToolRequest("workspace.write", mapOf("path" to path, "content" to content)) }, enabled = path.isNotBlank() && content.isNotEmpty()) { Text("Write") }
             OutlinedButton(onClick = { viewModel.submitToolRequest("workspace.delete", mapOf("path" to path)) }, enabled = path.isNotBlank()) { Text("Delete") }
+        }
+        OutlinedTextField(value = customName, onValueChange = { customName = it }, label = { Text("Custom read-only tool name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = customPath, onValueChange = { customPath = it }, label = { Text("File path inside /workspace") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Button(onClick = { viewModel.registerCustomWorkspaceReader(customName, customPath) }, enabled = customName.isNotBlank() && customPath.isNotBlank()) {
+            Text("Register safe custom reader")
+        }
+        tools.filter { it.custom }.forEach { tool ->
+            TextButton(onClick = { viewModel.submitToolRequest(tool.id, emptyMap()) }) { Text("Run " + tool.name) }
         }
         if (pending.isNotEmpty()) {
             Text("Approval required", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)

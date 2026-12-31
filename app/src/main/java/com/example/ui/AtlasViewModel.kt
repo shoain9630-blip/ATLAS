@@ -33,6 +33,8 @@ import com.example.core.tools.ToolDefinition
 import com.example.core.tools.PendingToolApproval
 import com.example.core.tools.ToolExecutionAuditRecord
 import com.example.core.tools.ToolRuntimeCoordinator
+import com.example.core.tools.ToolWorkflowScheduler
+import com.example.core.tools.ToolWorkflowStep
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -86,6 +88,7 @@ class AtlasViewModel(
     val terminalEngine = AtlasTerminalEngine(prefs.workspaceRoot)
     private val terminalSessionStore = TerminalSessionStore(context)
     private val toolRuntime = ToolRuntimeCoordinator(context, queen, prefs.workspaceRoot, userId)
+    private val toolWorkflowScheduler = ToolWorkflowScheduler(context)
     val registeredTools: StateFlow<List<ToolDefinition>> = toolRuntime.tools
     val pendingToolApprovals: StateFlow<List<PendingToolApproval>> = toolRuntime.pendingApprovals
     val toolExecutionHistory: StateFlow<List<ToolExecutionAuditRecord>> = toolRuntime.history
@@ -607,6 +610,18 @@ class AtlasViewModel(
 
     fun denyToolRequest(requestId: String) = viewModelScope.launch {
         _statusBanner.value = if (toolRuntime.deny(requestId)) "Tool request denied; no action was executed." else "Approval request is no longer available."
+    }
+
+    fun scheduleToolWorkflow(uniqueName: String, steps: List<ToolWorkflowStep>, intervalMinutes: Long): UUID? = runCatching {
+        toolWorkflowScheduler.enqueuePeriodic(uniqueName, userId, prefs.workspaceRoot, steps, intervalMinutes)
+    }.onFailure { _statusBanner.value = it.message ?: "Could not schedule workflow." }.getOrNull()
+
+    fun enqueueToolWorkflow(uniqueName: String, steps: List<ToolWorkflowStep>): UUID? = runCatching {
+        toolWorkflowScheduler.enqueueOnce(uniqueName, userId, prefs.workspaceRoot, steps)
+    }.onFailure { _statusBanner.value = it.message ?: "Could not enqueue workflow." }.getOrNull()
+
+    fun cancelToolWorkflow(uniqueName: String) {
+        toolWorkflowScheduler.cancel(uniqueName)
     }
 
     fun executeTerminalTool(command: String, approvalGranted: Boolean = false): Job = viewModelScope.launch {

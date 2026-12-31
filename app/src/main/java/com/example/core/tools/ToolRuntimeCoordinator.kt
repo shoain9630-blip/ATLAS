@@ -153,6 +153,12 @@ class ToolRuntimeCoordinator(
         return true
     }
 
+    suspend fun executeWorkflow(steps: List<ToolWorkflowStep>): ToolWorkflowResult {
+        val result = ToolWorkflowEngine(engine).execute(executionContext, steps)
+        refreshHistory()
+        return result
+    }
+
     private fun refreshHistory() {
         _history.value = audit.snapshot()
     }

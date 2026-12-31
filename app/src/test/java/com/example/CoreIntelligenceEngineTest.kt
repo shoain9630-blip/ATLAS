@@ -43,4 +43,16 @@ class CoreIntelligenceEngineTest {
         val result = KnowledgeResearchEngine(provider).research("query").getOrThrow()
         assertEquals(1, result.size); assertEquals("https://example.org/a", result.single().evidence.single().uri)
     }
+    @Test fun plannerRejectsMissingDependenciesAndDuplicateIds() {
+        val engine = PlanningIntelligenceEngine()
+        assertFalse(engine.validateAndOrder(listOf(PlanStep("a", "A", setOf("missing")))).valid)
+        assertFalse(engine.validateAndOrder(listOf(PlanStep("a", "A"), PlanStep("a", "B"))).valid)
+    }
+
+    @Test fun reasoningFlagsMissingRequiredConstraintsAndForbiddenClaims() {
+        val result = AdvancedReasoningEngine().check("The task is complete.", listOf("source links"), listOf("verified externally"))
+        assertFalse(result.passed)
+        assertEquals(1, result.findings.size)
+    }
+
 }

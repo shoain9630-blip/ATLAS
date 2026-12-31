@@ -250,19 +250,23 @@ class QueenOrchestrator(
         )
     }
 
+    private val coreIntelligence = CoreIntelligenceEngine()
+
     fun selectRelevantMemories(prompt: String, memories: List<MemoryRecord>, limit: Int = 5): List<MemoryRecord> {
-        if (memories.isEmpty()) return emptyList()
-        val terms = prompt.lowercase().split(Regex("[^a-z0-9]+")).filter { it.length >= 3 }.toSet()
-        return memories
-            .map { mem ->
-                val haystack = "${mem.title} ${mem.content} ${mem.tags.joinToString(" ")}".lowercase()
-                val matches = terms.count { it in haystack }
-                val score = matches * 4 + mem.importance.toInt()
-                mem to score
-            }
-            .sortedByDescending { it.second }
-            .take(limit)
-            .map { it.first }
+        if (memories.isEmpty() || limit <= 0) return emptyList()
+        val byId = memories.associateBy { it.id }
+        val documents = memories.map { memory ->
+            ContextDocument(
+                id = memory.id,
+                title = memory.title,
+                content = memory.content,
+                tags = memory.tags.toSet(),
+                importance = memory.importance.toInt(),
+                updatedAtMs = memory.updatedAt?.toDate()?.time ?: memory.createdAt?.toDate()?.time ?: 0L,
+                sensitive = memory.category.uppercase() in setOf("SECRET", "CREDENTIAL", "GUARDIAN")
+            )
+        }
+        return coreIntelligence.context.rank(prompt, documents, limit = limit).mapNotNull { byId[it.document.id] }
     }
 
     private fun buildSystemPrompt(
@@ -369,7 +373,13 @@ class QueenOrchestrator(
         }
 
         val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-        val verification = verificationStatusForResponse(finalText, fallbackUsed, finalModelUsed)
+        val baseVerification = verificationStatusForResponse(finalText, fallbackUsed, finalModelUsed)
+        val evaluation = coreIntelligence.evaluation.evaluate(finalText)
+        val verification = if (evaluation.passed) {
+            "$baseVerification | SELF_EVALUATION_PASS:${evaluation.score}"
+        } else {
+            "$baseVerification | SELF_EVALUATION_WARN:${evaluation.issues.joinToString(",")}"
+        }
         return QueenOrchestrationResult(
             text = finalText,
             trace = QueenExecutionTrace(
@@ -407,7 +417,17 @@ class QueenOrchestrator(
                 runPlan(fallbackPlannerModel, FALLBACK_TIMEOUT_MS)
             }
             if (rawJson.isBlank()) return Result.failure(IllegalStateException("Planner returned empty output."))
-            Result.success(JSONObject(rawJson))
+            val planJson = JSONObject(rawJson)
+            val rawSteps = planJson.optJSONArray("steps")
+                ?: return Result.failure(IllegalStateException("Planner response is missing the steps array."))
+            val steps = (0 until rawSteps.length()).map { index ->
+                PlanStep(id = "step_${index + 1}", title = rawSteps.optString(index).trim())
+            }
+            val validated = coreIntelligence.planning.validateAndOrder(steps)
+            if (!validated.valid || validated.orderedSteps.isEmpty()) {
+                return Result.failure(IllegalStateException("Planner returned an invalid plan: ${validated.errors.joinToString("; ").ifBlank { "no executable steps" }}"))
+            }
+            Result.success(planJson)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

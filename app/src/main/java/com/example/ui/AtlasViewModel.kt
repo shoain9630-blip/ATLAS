@@ -589,7 +589,8 @@ class AtlasViewModel(
             missionId = _activeExecutionMission.value?.id.orEmpty(), userId = userId,
             workspaceRoot = prefs.workspaceRoot.absolutePath,
             parameters = mapOf("command" to command, "working_dir" to terminalDir.value.absolutePath,
-                "approval_required" to requiresApproval.toString())
+                "approval_required" to requiresApproval.toString()),
+            permissions = setOf("terminal.execute")
         ), approvalGranted)
         val ok = outcome.status == ToolExecutionStatus.SUCCEEDED
         val detail = if (ok) outcome.output else outcome.error.ifBlank { outcome.status.name }

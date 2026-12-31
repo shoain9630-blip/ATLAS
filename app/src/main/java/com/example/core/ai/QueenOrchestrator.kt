@@ -2,6 +2,10 @@ package com.example.core.ai
 
 import android.graphics.Bitmap
 import android.util.Log
+import com.example.core.execution.AtlasTool
+import com.example.core.execution.ToolExecutionContext
+import com.example.core.execution.ToolExecutionOutcome
+import com.example.core.execution.ToolExecutionStatus
 import com.example.core.model.AgentDefinition
 import com.example.core.model.AgentTask
 import com.example.core.model.AgentTaskResult
@@ -26,6 +30,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -63,6 +68,37 @@ data class QueenOrchestrationResult(
  * Streaming Execution -> Failover Recovery -> Verification -> Result Synthesis.
  */
 class QueenOrchestrator {
+
+    private val registeredTools = ConcurrentHashMap<String, AtlasTool>()
+
+    fun registerTool(tool: AtlasTool) {
+        val id = tool.descriptor.id.trim()
+        require(id.isNotBlank()) { "Tool ID must not be blank." }
+        require(tool.descriptor.name.isNotBlank()) { "Tool name must not be blank." }
+        registeredTools[id] = tool
+    }
+
+    suspend fun executeRegisteredTool(toolId: String, context: ToolExecutionContext, approvalGranted: Boolean = false): ToolExecutionOutcome {
+        val tool = registeredTools[toolId]
+            ?: return ToolExecutionOutcome(ToolExecutionStatus.NOT_FOUND, error = "Tool '$toolId' is not registered.")
+        if (context.userId.isBlank()) return ToolExecutionOutcome(ToolExecutionStatus.PERMISSION_DENIED, error = "Authenticated user context is required.")
+        val permission = tool.descriptor.permission.trim()
+        if (permission.isNotBlank() && permission !in context.permissions) {
+            return ToolExecutionOutcome(ToolExecutionStatus.PERMISSION_DENIED, error = "Permission '$permission' was not granted.")
+        }
+        if (context.parameters["approval_required"].equals("true", ignoreCase = true) && !approvalGranted) {
+            return ToolExecutionOutcome(ToolExecutionStatus.REQUIRES_APPROVAL, error = "This action requires explicit user approval.")
+        }
+        return try {
+            val result = tool.execute(context)
+            if (result.success) ToolExecutionOutcome(ToolExecutionStatus.SUCCEEDED, output = result.output)
+            else ToolExecutionOutcome(ToolExecutionStatus.FAILED, output = result.output, error = result.error.ifBlank { "Tool execution failed." })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ToolExecutionOutcome(ToolExecutionStatus.FAILED, error = e.localizedMessage ?: "Tool execution failed.")
+        }
+    }
 
     private fun buildModel(
         modelName: String,

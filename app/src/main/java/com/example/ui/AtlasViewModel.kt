@@ -201,6 +201,25 @@ class AtlasViewModel(
     val genesisOutput: StateFlow<String> = _genesisOutput.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            agents.collect { profiles ->
+                profiles.forEach { agent ->
+                    queen.executionRuntime.councilEngine.registry.register(
+                        AgentRegistryProfile(
+                            id = agent.id,
+                            name = agent.name,
+                            description = agent.roleDescription,
+                            version = 1,
+                            published = !agent.customAgent,
+                            enabled = agent.enabled
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    init {
         registerTerminalTool()
         missionRestoreJob = viewModelScope.launch {
             missions.collect { records ->
@@ -834,6 +853,31 @@ class AtlasViewModel(
                 ))
                 _statusBanner.value = "Task assigned to ${agent.name} and saved to the Council queue."
             }.onFailure { _statusBanner.value = "Task delegation failed: ${it.localizedMessage}" }
+        }
+    }
+
+    fun runCouncilPlayground() {
+        viewModelScope.launch {
+            val tasks = listOf(
+                CouncilMissionTask("playground-research", "ag_research", "Research check", "Return a short test result."),
+                CouncilMissionTask("playground-review", "ag_verification", "Verification check", "Review the test result.", dependencies = setOf("playground-research"))
+            )
+            runCatching {
+                queen.executionRuntime.councilEngine.execute(
+                    tasks,
+                    worker = CouncilTaskWorker { task, memory, send ->
+                        memory.put("playground_last_task", task.id)
+                        send("QUEEN", "Playground completed " + task.title)
+                        "PLAYGROUND_OK:" + task.id
+                    },
+                    verifier = CouncilResultVerifier { _, output ->
+                        CouncilVerificationResult(output.startsWith("PLAYGROUND_OK:"), "Deterministic scheduler and verifier test.")
+                    }
+                )
+            }.onSuccess { outcomes ->
+                val passed = outcomes.count { it.status == CouncilTaskStatus.VERIFIED }
+                _statusBanner.value = "Council Playground: " + passed + "/" + outcomes.size + " checks passed."
+            }.onFailure { _statusBanner.value = "Council Playground failed: " + (it.localizedMessage ?: "unknown error") }
         }
     }
 

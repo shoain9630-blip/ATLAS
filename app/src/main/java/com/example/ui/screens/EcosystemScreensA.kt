@@ -302,14 +302,11 @@ fun AgentCouncilScreen(viewModel: AtlasViewModel) {
             OutlinedTextField(value = taskTitle, onValueChange = { taskTitle = it }, label = { Text("Task title") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             OutlinedTextField(value = taskDescription, onValueChange = { taskDescription = it }, label = { Text("Task requirements") }, modifier = Modifier.fillMaxWidth(), minLines = 3)
             var agentMenu by remember { mutableStateOf(false) }
-            ExposedDropdownMenuBox(expanded = agentMenu, onExpandedChange = { agentMenu = !agentMenu }) {
-                OutlinedTextField(
-                    value = agents.firstOrNull { it.id == selectedAgentId }?.name ?: "Choose specialist",
-                    onValueChange = {}, readOnly = true, label = { Text("Assigned specialist") },
-                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = agentMenu) },
-                    modifier = Modifier.menuAnchor().fillMaxWidth()
-                )
-                ExposedDropdownMenu(expanded = agentMenu, onDismissRequest = { agentMenu = false }) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = { agentMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Assigned specialist: " + (agents.firstOrNull { it.id == selectedAgentId }?.name ?: "Choose specialist"))
+                }
+                DropdownMenu(expanded = agentMenu, onDismissRequest = { agentMenu = false }) {
                     agents.filter { it.enabled }.forEach { agent ->
                         DropdownMenuItem(text = { Text(agent.name) }, onClick = { selectedAgentId = agent.id; agentMenu = false })
                     }
@@ -333,6 +330,9 @@ fun AgentCouncilScreen(viewModel: AtlasViewModel) {
                 enabled = councilTasks.any { it.status == "QUEUED" },
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Run queued tasks with QUEEN") }
+            OutlinedButton(onClick = { viewModel.runCouncilPlayground() }, modifier = Modifier.fillMaxWidth()) {
+                Text("Run Council Testing Playground")
+            }
             Text("QUEEN executes specialist model calls in parallel, respects dependencies and resource locks, then requests a separate verification review.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         AtlasCard {

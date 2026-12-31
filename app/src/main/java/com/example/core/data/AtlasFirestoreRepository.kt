@@ -595,14 +595,15 @@ class AtlasFirestoreRepository(private val db: FirebaseFirestore) {
             val id = memory.id.ifBlank { "mem_" + memory.agentId.take(60) + "_" + memory.memoryKey.hashCode().toUInt().toString(16) }
             val ref = userDoc(uid).collection("agentMemories").document(id)
             path = ref.path
-            ref.set(mapOf(
+            val payload = mutableMapOf<String, Any>(
                 "userId" to uid,
                 "agentId" to memory.agentId.take(128),
                 "memoryKey" to memory.memoryKey.take(120),
                 "content" to memory.content.take(8000),
-                "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
-            ), com.google.firebase.firestore.SetOptions.merge()).await()
+            )
+            if (!ref.get().await().exists()) payload["createdAt"] = FieldValue.serverTimestamp()
+            ref.set(payload, com.google.firebase.firestore.SetOptions.merge()).await()
             Result.success(id)
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {

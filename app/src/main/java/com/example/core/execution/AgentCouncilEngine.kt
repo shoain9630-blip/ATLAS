@@ -73,8 +73,11 @@ class AgentCouncilRegistry {
         require(profile.id.isNotBlank() && profile.name.isNotBlank())
         require(profile.version > 0)
         val current = profiles[profile.id]
-        if (current != null && profile.version <= current.version) return@withLock false
-        history.computeIfAbsent(profile.id) { mutableListOf() }.add(profile)
+        if (current != null && profile.version < current.version) return@withLock false
+        if (current == profile) return@withLock false
+        if (current == null || profile.version > current.version) {
+            history.computeIfAbsent(profile.id) { mutableListOf() }.add(profile)
+        }
         profiles[profile.id] = profile
         true
     }
@@ -163,7 +166,7 @@ class AgentCouncilEngine(private val maxParallelAgents: Int = 3) {
             require(task.resourceKeys.all { it.isNotBlank() && it.length <= 120 })
         }
         val remaining = tasks.associate { it.id to it.dependencies.size }.toMutableMap()
-        val ready = ArrayDeque(remaining.filterValues { it == 0 }.keys)
+        val ready = ArrayDeque<String>().apply { addAll(remaining.filterValues { it == 0 }.keys) }
         var visited = 0
         while (ready.isNotEmpty()) {
             val done = ready.removeFirst()

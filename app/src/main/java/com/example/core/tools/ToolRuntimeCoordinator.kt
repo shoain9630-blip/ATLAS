@@ -27,20 +27,21 @@ data class ToolExecutionAuditRecord(
 class SharedPreferencesToolAuditSink(context: Context) : ToolAuditSink {
     private val prefs = context.applicationContext.getSharedPreferences("atlas_tool_execution_history", Context.MODE_PRIVATE)
 
-    @Synchronized
     override suspend fun record(event: String, executionId: String, toolId: String, detail: String) {
-        val records = readRecords()
-        records.put(JSONObject()
-            .put("event", event.take(40))
-            .put("executionId", executionId.take(80))
-            .put("toolId", toolId.take(100))
-            .put("detail", detail.take(500))
-            .put("timestampMs", System.currentTimeMillis()))
-        val bounded = JSONArray()
-        val start = (records.length() - MAX_RECORDS).coerceAtLeast(0)
-        for (index in start until records.length()) bounded.put(records.getJSONObject(index))
-        check(prefs.edit().putString(KEY_RECORDS, bounded.toString()).commit()) {
-            "Could not persist tool audit record."
+        synchronized(this) {
+            val records = readRecords()
+            records.put(JSONObject()
+                .put("event", event.take(40))
+                .put("executionId", executionId.take(80))
+                .put("toolId", toolId.take(100))
+                .put("detail", detail.take(500))
+                .put("timestampMs", System.currentTimeMillis()))
+            val bounded = JSONArray()
+            val start = (records.length() - MAX_RECORDS).coerceAtLeast(0)
+            for (index in start until records.length()) bounded.put(records.getJSONObject(index))
+            check(prefs.edit().putString(KEY_RECORDS, bounded.toString()).commit()) {
+                "Could not persist tool audit record."
+            }
         }
     }
 

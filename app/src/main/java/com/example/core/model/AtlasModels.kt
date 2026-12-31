@@ -265,6 +265,8 @@ data class ProviderConfig(
     val lastCheckedAtMillis: Long = 0L,
     val averageLatencyMs: Long = 0L,
     val uptimePercent: Double = 0.0,
+    val benchmarkScorePercent: Double = 0.0,
+    val lastBenchmarkAtMillis: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.core.ai.ModelCenterRuntime
+import com.example.core.ai.ModelCapabilityBenchmark
 import com.example.core.model.IntegrationStatus
 import com.example.core.model.ProviderConfig
 import com.example.core.model.ProviderType
@@ -39,5 +40,11 @@ class ModelCenterRuntimeTest {
         val slowerCode = provider("code", latency = 50L).copy(capability = "Coding & Reasoning")
         val ordered = ModelCenterRuntime.orderedProviders(listOf(fastGeneral, slowerCode), taskHint = "Debug Kotlin code")
         assertEquals(listOf("code", "general"), ordered.map { it.id })
+    }
+
+    @Test fun capabilityBenchmarkScoreReflectsPassedTaskChecks() {
+        assertEquals(100, ModelCapabilityBenchmark.score(setOf("reasoning", "coding", "instruction")))
+        assertEquals(66, ModelCapabilityBenchmark.score(setOf("reasoning", "coding")))
+        assertEquals(0, ModelCapabilityBenchmark.score(emptySet()))
     }
 }

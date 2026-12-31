@@ -17,6 +17,7 @@ import com.example.core.ai.MediaStudioAiEngine
 import com.example.core.ai.QueenOrchestrator
 import com.example.core.ai.QueenOrchestrationResult
 import com.example.core.ai.ModelCenterRuntime
+import com.example.core.ai.ModelCapabilityBenchmark
 import com.example.core.ai.LocalModelStore
 import com.example.core.ai.InstalledLocalModel
 import com.example.core.ai.NativeLocalModelRuntime
@@ -303,6 +304,10 @@ class AtlasViewModel(
     }
 
     fun setModelOverride(model: String) {
+        if (model == "LOCAL" && !nativeLocalModelRuntime.isLoaded) {
+            _statusBanner.value = "Load an installed native local model before selecting LOCAL mode."
+            return
+        }
         _selectedModelOverride.value = model
     }
 
@@ -1190,7 +1195,10 @@ class AtlasViewModel(
     fun unloadLocalModel() {
         viewModelScope.launch {
             runCatching { nativeLocalModelRuntime.unload() }
-                .onSuccess { _localModelStatus.value = "Local model unloaded; native memory released." }
+                .onSuccess {
+                    if (_selectedModelOverride.value == "LOCAL") _selectedModelOverride.value = "AUTO"
+                    _localModelStatus.value = "Local model unloaded; native memory released."
+                }
                 .onFailure { _localModelStatus.value = "Model unload failed: ${it.localizedMessage}" }
         }
     }
@@ -1341,17 +1349,20 @@ class AtlasViewModel(
 
     fun benchmarkProvider(provider: ProviderConfig) {
         viewModelScope.launch {
-            _statusBanner.value = "Running 3 real inference samples on ${provider.name}..."
+            _statusBanner.value = "Running reasoning, coding and instruction smoke checks on ${provider.name}..."
             val samples = mutableListOf<Long>()
+            val passed = mutableSetOf<String>()
             var failure: String? = null
-            for (index in 0 until 3) {
+            for (case in ModelCapabilityBenchmark.cases) {
                 val result = modelCenterRuntime.generate(
-                    prompt = "Reply with exactly: ATLAS_BENCHMARK_${index + 1}",
+                    prompt = case.prompt,
                     candidates = listOf(provider),
                     apiKeyFor = { id -> vault.getSecret(GuardianVault.providerKeySlot(id)) }
                 )
-                result.onSuccess { samples += it.trace.latencyMs }
-                    .onFailure { failure = it.localizedMessage ?: "Inference failed." }
+                result.onSuccess {
+                    samples += it.trace.latencyMs
+                    if (it.text.contains(case.expectedFragment, ignoreCase = true)) passed += case.id
+                }.onFailure { failure = it.localizedMessage ?: "Inference failed." }
                 if (failure != null) break
             }
             if (samples.isEmpty()) {
@@ -1359,9 +1370,17 @@ class AtlasViewModel(
                 _statusBanner.value = "Benchmark failed: ${failure.orEmpty()}"
             } else {
                 val average = samples.average().toLong()
-                repository.updateProvider(provider.id, mapOf("status" to IntegrationStatus.OPERATIONAL.name, "lastLatencyMs" to average, "lastError" to ""))
-                repository.appendAuditLog("MODEL", "INFO", "Model Benchmark: ${provider.name}", "${samples.size}/3 inference samples succeeded; average ${average}ms; samples=${samples.joinToString()}ms", IntegrationStatus.OPERATIONAL.name)
-                _statusBanner.value = "${provider.name}: ${samples.size}/3 samples, average ${average}ms."
+                val score = ModelCapabilityBenchmark.score(passed)
+                val status = if (passed.size == ModelCapabilityBenchmark.cases.size) IntegrationStatus.OPERATIONAL.name else IntegrationStatus.DEGRADED.name
+                val checkedAt = System.currentTimeMillis()
+                repository.updateProvider(provider.id, mapOf(
+                    "status" to status, "lastLatencyMs" to average, "averageLatencyMs" to average,
+                    "lastError" to failure.orEmpty(), "benchmarkScorePercent" to score.toDouble(),
+                    "lastBenchmarkAtMillis" to checkedAt, "lastCheckedAtMillis" to checkedAt
+                ))
+                repository.appendAuditLog("MODEL", "INFO", "Capability smoke benchmark: ${provider.name}",
+                    "${passed.size}/${ModelCapabilityBenchmark.cases.size} task checks passed; smoke score ${score}%; average latency ${average}ms; passed=${passed.joinToString()}", status)
+                _statusBanner.value = "${provider.name}: $score% task smoke score (${passed.size}/3), average ${average}ms. This is a small smoke test, not a general quality rating."
             }
         }
     }

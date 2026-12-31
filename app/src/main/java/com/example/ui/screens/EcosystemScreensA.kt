@@ -523,6 +523,11 @@ fun ModelCenterScreen(viewModel: AtlasViewModel) {
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Text(
+                        "Task smoke score: ${p.benchmarkScorePercent.toInt()}% • capability: ${p.capability}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     if (p.lastError.isNotBlank()) {
                         Text("Last error: ${p.lastError}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     }

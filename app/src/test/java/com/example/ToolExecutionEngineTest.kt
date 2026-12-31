@@ -31,6 +31,7 @@ class ToolExecutionEngineTest {
         assertFalse(escaped.success)
         assertTrue(audit.events.contains("COMPLETED"))
         root.deleteRecursively()
+        Unit
     }
 
     @Test fun destructiveActionRequiresExactApproval() = runBlocking {
@@ -47,6 +48,7 @@ class ToolExecutionEngineTest {
         assertTrue(engine.execute(ctx, ToolRequest("workspace.delete", mapOf("path" to "remove.txt"), "test", "approved")).success)
         assertFalse(File(root, "remove.txt").exists())
         root.deleteRecursively()
+        Unit
     }
 
     @Test fun unknownAndMalformedToolsAreRejected() = runBlocking {

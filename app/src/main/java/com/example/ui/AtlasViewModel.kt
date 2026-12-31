@@ -521,7 +521,7 @@ class AtlasViewModel(
                         selectedModel = "On-device LiteRT-LM / ${local.modelName}", selectedAgent = "QUEEN AI",
                         fallbackUsed = localFallbackResult != null,
                         fallbackReason = if (localFallbackResult != null) "Cloud providers were unavailable; switched to on-device inference." else "",
-                        planSteps = emptyList(), verificationStatus = "RESPONSE_RECEIVED_UNVERIFIED", latencyMs = local.latencyMs
+                        planSteps = emptyList(), verificationStatus = queen.assessLocalResponse(local.text), latencyMs = local.latencyMs
                     ))
                 } else if (modelCenterResult != null) {
                     val successfulProvider = externalCandidates.firstOrNull { it.id == modelCenterResult.providerId }
@@ -1006,6 +1006,8 @@ class AtlasViewModel(
                 _statusBanner.value = "No queued Council tasks."
                 return@launch
             }
+            val localCouncilMode = nativeLocalModelRuntime.isLoaded &&
+                (_selectedModelOverride.value == "LOCAL" || !hasValidatedInternetConnection())
             val taskSpecs = queued.map { record ->
                 CouncilMissionTask(
                     id = record.id, agentId = record.agentId, title = record.title,
@@ -1035,24 +1037,28 @@ class AtlasViewModel(
                             }
                             append("\n\nReturn the deliverable, assumptions, evidence and any unresolved uncertainty.")
                         }
-                        val response = queen.executeStreamingChat(
-                            userPrompt = prompt,
-                            historyMessages = emptyList(),
-                            memories = emptyList(),
-                            availableAgents = agents.value,
-                            manualModelOverride = specialist.preferredModel,
-                            manualAgentOverride = specialist.name,
-                            attachedImage = null,
-                            attachedDocumentText = null,
-                            onDelta = { _, _, _ -> }
-                        )
-                        memory.put("last_task_summary", response.text.take(2000))
+                        val responseText = if (localCouncilMode) {
+                            nativeLocalModelRuntime.generateIsolated(prompt).text
+                        } else {
+                            queen.executeStreamingChat(
+                                userPrompt = prompt,
+                                historyMessages = emptyList(),
+                                memories = emptyList(),
+                                availableAgents = agents.value,
+                                manualModelOverride = specialist.preferredModel,
+                                manualAgentOverride = specialist.name,
+                                attachedImage = null,
+                                attachedDocumentText = null,
+                                onDelta = { _, _, _ -> }
+                            ).text
+                        }
+                        memory.put("last_task_summary", responseText.take(2000))
                         repository.saveAgentMemory(AgentMemoryRecord(
                             userId = userId, agentId = specialist.id,
-                            memoryKey = "last_task_summary", content = response.text.take(2000)
+                            memoryKey = "last_task_summary", content = responseText.take(2000)
                         ))
-                        sendMessage("QUEEN", "Specialist result ready for review: ${response.text.take(1200)}")
-                        response.text
+                        sendMessage("QUEEN", "Specialist result ready for review: ${responseText.take(1200)}")
+                        responseText
                     },
                     verifier = CouncilResultVerifier { task, output ->
                         val verifier = agents.value.firstOrNull { it.name == "Verification Agent" && it.enabled }
@@ -1066,19 +1072,28 @@ class AtlasViewModel(
                             DELIVERABLE:
                             ${output.take(9000)}
                         """.trimIndent()
-                        val review = queen.executeStreamingChat(
-                            userPrompt = reviewPrompt,
-                            historyMessages = emptyList(),
-                            memories = emptyList(),
-                            availableAgents = agents.value,
-                            manualModelOverride = verifier?.preferredModel ?: DefaultCatalog.MODEL_GEMINI_FLASH_LITE,
-                            manualAgentOverride = verifier?.name ?: "Verification Agent",
-                            attachedImage = null,
-                            attachedDocumentText = null,
-                            onDelta = { _, _, _ -> }
-                        ).text
+                        val review = if (localCouncilMode) {
+                            nativeLocalModelRuntime.generateIsolated(reviewPrompt).text
+                        } else {
+                            queen.executeStreamingChat(
+                                userPrompt = reviewPrompt,
+                                historyMessages = emptyList(),
+                                memories = emptyList(),
+                                availableAgents = agents.value,
+                                manualModelOverride = verifier?.preferredModel ?: DefaultCatalog.MODEL_GEMINI_FLASH_LITE,
+                                manualAgentOverride = verifier?.name ?: "Verification Agent",
+                                attachedImage = null,
+                                attachedDocumentText = null,
+                                onDelta = { _, _, _ -> }
+                            ).text
+                        }
                         val firstLine = review.lineSequence().firstOrNull().orEmpty().trim()
-                        CouncilVerificationResult(firstLine.equals("PASS", ignoreCase = true), review.take(1800))
+                        val localAssessment = queen.assessLocalResponse(output)
+                        val localPass = !localCouncilMode || localAssessment.startsWith("SELF_EVALUATION_PASS")
+                        val summary = if (localCouncilMode) {
+                            "LOCAL_SELF_CHECK_NOT_INDEPENDENT | $localAssessment | ${review.take(1400)}"
+                        } else review.take(1800)
+                        CouncilVerificationResult(firstLine.equals("PASS", ignoreCase = true) && localPass, summary)
                     }
                 )
                 outcomes.forEach { outcome ->
@@ -1107,7 +1122,8 @@ class AtlasViewModel(
                         "Council task ${status.lowercase()}", "Task: ${outcome.taskId} • Agent: ${outcome.agentId} • ${outcome.latencyMs}ms", status)
                 }
                 val passed = outcomes.count { it.status == CouncilTaskStatus.VERIFIED }
-                _statusBanner.value = "Council run finished: $passed/${outcomes.size} tasks passed independent AI review."
+                _statusBanner.value = "Council run finished: $passed/${outcomes.size} tasks passed verification checks." +
+                    if (localCouncilMode) " Local same-model self-check was used; it is not independent fact verification." else ""
             } catch (error: Exception) {
                 queued.forEach { record ->
                     if (councilTasks.value.firstOrNull { it.id == record.id }?.status == "RUNNING") {
@@ -1157,6 +1173,14 @@ class AtlasViewModel(
         _currentDestination.value = AtlasDestination.HOME
         _statusBanner.value = "Delegation locked to ${agent.name}."
     }
+
+    private fun hasValidatedInternetConnection(): Boolean = runCatching {
+        val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        connectivity.activeNetwork?.let(connectivity::getNetworkCapabilities)?.let { capabilities ->
+            capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        } == true
+    }.getOrDefault(false)
 
     // --- Native on-device LiteRT-LM models ---
     fun refreshLocalModels() { _localModels.value = localModelStore.listModels() }

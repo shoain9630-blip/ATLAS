@@ -172,6 +172,27 @@ class NativeLocalModelRuntime(private val context: Context) {
         }
     }
 
+    /** Creates a fresh conversation for one agent task so one specialist cannot inherit another's chat context. */
+    suspend fun generateIsolated(prompt: String): NativeLocalGenerationResult = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            require(prompt.isNotBlank()) { "Prompt is empty." }
+            val activeEngine = checkNotNull(engine) { "No native local model is loaded." }
+            val started = System.currentTimeMillis()
+            val session = activeEngine.createConversation(ConversationConfig(
+                systemInstruction = Contents.of("You are a specialist worker inside ATLAS CORE. Complete only the assigned task, respect the supplied private memory scope, and state uncertainty honestly.")
+            ))
+            try {
+                val output = StringBuilder()
+                session.sendMessageAsync(prompt).collect { chunk -> output.append(chunk.toString()) }
+                val text = output.toString().trim()
+                check(text.isNotBlank()) { "The isolated local agent returned an empty response." }
+                NativeLocalGenerationResult(text, loadedModelName, (System.currentTimeMillis() - started).coerceAtLeast(1L))
+            } finally {
+                session.close()
+            }
+        }
+    }
+
     suspend fun unload() = withContext(Dispatchers.IO) { mutex.withLock { releaseLocked() } }
 
     private fun releaseLocked() {

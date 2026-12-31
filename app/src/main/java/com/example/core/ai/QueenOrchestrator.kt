@@ -437,6 +437,27 @@ class QueenOrchestrator(
         )
     }
 
+    fun assessLocalResponse(answer: String): String {
+        if (answer.isBlank()) return "SELF_EVALUATION_WARN:empty_output | UNCERTAINTY_HIGH | NOT_INDEPENDENTLY_FACT_CHECKED"
+        val evaluation = coreIntelligence.evaluation.evaluate(answer)
+        val reasoningCheck = coreIntelligence.reasoning.check(answer)
+        val uncertainty = coreIntelligence.uncertainty.assess(
+            answer = answer,
+            evidenceCount = 0,
+            hasCurrentData = false,
+            containsExplicitAssumptions = listOf("assuming", "assumption", "if ").any {
+                answer.contains(it, ignoreCase = true)
+            }
+        )
+        val issues = buildList {
+            addAll(evaluation.issues)
+            if (!reasoningCheck.passed) addAll(reasoningCheck.findings)
+        }
+        val quality = if (issues.isEmpty()) "SELF_EVALUATION_PASS:${evaluation.score}"
+            else "SELF_EVALUATION_WARN:${issues.joinToString(",")}"
+        return "$quality | UNCERTAINTY_${uncertainty.level}:${uncertainty.score} | NO_INDEPENDENT_EVIDENCE | NOT_INDEPENDENTLY_FACT_CHECKED"
+    }
+
     suspend fun generateStructuredPlan(goal: String): Result<JSONObject> {
         return try {
             suspend fun runPlan(model: GenerativeModel, timeoutMs: Long): String = withTimeout(timeoutMs) {

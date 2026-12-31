@@ -18,8 +18,26 @@ data class ToolExecutionResult(val executionId: String, val toolId: String, val 
     val output: String, val verified: Boolean, val error: String? = null)
 fun interface ToolExecutor { suspend fun execute(context: ToolExecutionContext, arguments: Map<String, String>): Result<String> }
 fun interface ToolPermissionPolicy { fun permissionFor(definition: ToolDefinition, request: ToolRequest): ToolPermission }
-fun interface ToolApprovalStore { fun consume(approvalId: String, toolId: String, fingerprint: String, nowMs: Long): Boolean }
+fun interface ToolApprovalStore {
+    fun consume(approvalId: String, toolId: String, fingerprint: String, nowMs: Long): Boolean
+    fun issue(toolId: String, fingerprint: String, approvedBy: String, expiresAtMs: Long): String? = null
+}
 fun interface ToolAuditSink { suspend fun record(event: String, executionId: String, toolId: String, detail: String) }
+
+object ToolRequestFingerprint {
+    fun of(arguments: Map<String, String>): String =
+        arguments.toSortedMap().entries.joinToString("|") { it.key + "=" + it.value }
+            .hashCode().toUInt().toString(16)
+}
+
+/** Default-deny for changes and external actions: they require a user-issued approval token. */
+class RiskBasedToolPermissionPolicy : ToolPermissionPolicy {
+    override fun permissionFor(definition: ToolDefinition, request: ToolRequest): ToolPermission =
+        when (definition.risk) {
+            ToolRisk.READ_ONLY -> ToolPermission.ALLOW
+            ToolRisk.WRITE, ToolRisk.EXTERNAL, ToolRisk.DESTRUCTIVE -> ToolPermission.REQUIRE_APPROVAL
+        }
+}
 
 /** Allowlisted registry: model output can request tools but cannot create executable code. */
 class ToolRegistry {
@@ -39,6 +57,9 @@ class ToolRegistry {
     fun replaceCustom(definition: ToolDefinition, executor: ToolExecutor): Result<Unit> {
         if (!definition.custom || definition.id.isBlank())
             return Result.failure(IllegalArgumentException("A valid custom tool definition is required."))
+        val existing = entries[definition.id]
+        if (existing != null && !existing.definition.custom)
+            return Result.failure(IllegalArgumentException("A custom tool cannot replace a built-in tool."))
         entries[definition.id] = Entry(definition, executor)
         return Result.success(Unit)
     }
@@ -64,6 +85,14 @@ class ToolExecutionEngine(private val registry: ToolRegistry, private val policy
     private val approvals: ToolApprovalStore, private val audit: ToolAuditSink,
     private val now: () -> Long = System::currentTimeMillis) {
 
+    fun requestApproval(request: ToolRequest, approvedBy: String, ttlMs: Long = 300_000L): String? {
+        val resolved = registry.resolve(request.toolId) ?: return null
+        if (!resolved.first.enabled || policy.permissionFor(resolved.first, request) != ToolPermission.REQUIRE_APPROVAL) return null
+        if (resolved.first.requiredArguments.any { request.arguments[it].isNullOrBlank() }) return null
+        return approvals.issue(request.toolId, ToolRequestFingerprint.of(request.arguments),
+            approvedBy, now() + ttlMs.coerceIn(1_000L, 900_000L))
+    }
+
     suspend fun execute(context: ToolExecutionContext, request: ToolRequest): ToolExecutionResult {
         val id = UUID.randomUUID().toString()
         val resolved = registry.resolve(request.toolId)
@@ -78,8 +107,7 @@ class ToolExecutionEngine(private val registry: ToolRegistry, private val policy
             audit.record("REJECTED", id, definition.id, error)
             return ToolExecutionResult(id, definition.id, false, "", false, error)
         }
-        val fingerprint = request.arguments.toSortedMap().entries.joinToString("|") { it.key + "=" + it.value }
-            .hashCode().toUInt().toString(16)
+        val fingerprint = ToolRequestFingerprint.of(request.arguments)
         when (policy.permissionFor(definition, request)) {
             ToolPermission.DENY -> {
                 audit.record("DENIED", id, definition.id, "Permission policy denied execution.")

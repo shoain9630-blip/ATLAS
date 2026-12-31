@@ -207,6 +207,20 @@ class AtlasViewModel(
             prefs.learningFeedback.collect { snapshot -> queen.restoreLearningFeedback(snapshot) }
         }
         viewModelScope.launch {
+            queen.executionRuntime.councilEngine.messageBus.messages.collect { message ->
+                repository.saveAgentMessage(
+                    AgentMessageRecord(
+                        userId = userId,
+                        taskId = message.taskId,
+                        fromAgentId = message.fromAgentId,
+                        toAgentId = message.toAgentId,
+                        body = message.body,
+                        messageType = "HANDOFF"
+                    )
+                )
+            }
+        }
+        viewModelScope.launch {
             agents.collect { profiles ->
                 profiles.forEach { agent ->
                     queen.executionRuntime.councilEngine.registry.register(
@@ -841,7 +855,14 @@ class AtlasViewModel(
     }
 
     // --- Agent Council orchestration ---
-    fun delegateCouncilTask(agent: AgentDefinition, title: String, description: String, priority: Long = 5L) {
+    fun delegateCouncilTask(
+        agent: AgentDefinition,
+        title: String,
+        description: String,
+        priority: Long = 5L,
+        dependencies: List<String> = emptyList(),
+        resourceKeys: List<String> = emptyList()
+    ) {
         val cleanTitle = title.trim().take(200)
         val cleanDescription = description.trim().take(5000)
         if (!agent.enabled || cleanTitle.isBlank() || cleanDescription.isBlank()) {
@@ -857,7 +878,9 @@ class AtlasViewModel(
                 agentId = agent.id,
                 status = "QUEUED",
                 priority = priority.coerceIn(1L, 10L),
-                ownerId = "QUEEN"
+                ownerId = "QUEEN",
+                dependencies = dependencies.distinct().take(20),
+                resourceKeys = resourceKeys.distinct().take(20)
             )
             repository.saveAgentTask(record).onSuccess {
                 repository.saveAgentMessage(AgentMessageRecord(

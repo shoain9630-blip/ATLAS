@@ -261,6 +261,9 @@ fun AgentCouncilScreen(viewModel: AtlasViewModel) {
     var selectedCat by remember { mutableStateOf("ALL") }
     var taskTitle by remember { mutableStateOf("") }
     var taskDescription by remember { mutableStateOf("") }
+    var taskDependencies by remember { mutableStateOf("") }
+    var taskResources by remember { mutableStateOf("") }
+    val councilMemories by viewModel.councilMemories.collectAsStateWithLifecycle()
     var selectedAgentId by remember(agents) { mutableStateOf(agents.firstOrNull { it.enabled }?.id.orEmpty()) }
     var taskPriority by remember { mutableStateOf(7L) }
     var showCreate by remember { mutableStateOf(false) }
@@ -301,6 +304,8 @@ fun AgentCouncilScreen(viewModel: AtlasViewModel) {
             }
             OutlinedTextField(value = taskTitle, onValueChange = { taskTitle = it }, label = { Text("Task title") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             OutlinedTextField(value = taskDescription, onValueChange = { taskDescription = it }, label = { Text("Task requirements") }, modifier = Modifier.fillMaxWidth(), minLines = 3)
+            OutlinedTextField(value = taskDependencies, onValueChange = { taskDependencies = it }, label = { Text("Prerequisite task IDs (comma separated, optional)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            OutlinedTextField(value = taskResources, onValueChange = { taskResources = it }, label = { Text("Exclusive resource keys (comma separated, optional)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             var agentMenu by remember { mutableStateOf(false) }
             Box(modifier = Modifier.fillMaxWidth()) {
                 OutlinedButton(onClick = { agentMenu = true }, modifier = Modifier.fillMaxWidth()) {
@@ -319,8 +324,14 @@ fun AgentCouncilScreen(viewModel: AtlasViewModel) {
             }
             Button(
                 onClick = {
-                    agents.firstOrNull { it.id == selectedAgentId }?.let { viewModel.delegateCouncilTask(it, taskTitle, taskDescription, taskPriority) }
-                    taskTitle = ""; taskDescription = ""
+                    agents.firstOrNull { it.id == selectedAgentId }?.let {
+                        viewModel.delegateCouncilTask(
+                            it, taskTitle, taskDescription, taskPriority,
+                            taskDependencies.split(",").map(String::trim).filter(String::isNotBlank),
+                            taskResources.split(",").map(String::trim).filter(String::isNotBlank)
+                        )
+                    }
+                    taskTitle = ""; taskDescription = ""; taskDependencies = ""; taskResources = ""
                 },
                 enabled = selectedAgentId.isNotBlank() && taskTitle.isNotBlank() && taskDescription.isNotBlank(),
                 modifier = Modifier.fillMaxWidth()

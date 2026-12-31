@@ -218,6 +218,12 @@ class AgentCouncilEngine(private val maxParallelAgents: Int = 3) {
                 }
             }
             if (batch.isEmpty()) batch += ready.first()
+            ready.filterNot { candidate -> batch.any { it.id == candidate.id } }.forEach { deferred ->
+                val conflict = deferred.resourceKeys.intersect(claimedResources).firstOrNull()
+                val reason = if (conflict != null) "Exclusive resource '" + conflict + "' is busy; task was safely serialized."
+                    else "The assigned specialist is already executing another task; task was queued for the next batch."
+                messageBus.send(CouncilAgentMessage(deferred.id, "QUEEN", deferred.agentId, reason))
+            }
 
             val outcomes = coroutineScope {
                 batch.map { task ->
@@ -225,7 +231,13 @@ class AgentCouncilEngine(private val maxParallelAgents: Int = 3) {
                         val started = System.currentTimeMillis()
                         try {
                             val memory = memoryVault.scope(task.agentId)
-                            val output = worker.execute(task, memory) { to, body ->
+                            val dependencyContext = task.dependencies.mapNotNull { dependencyId ->
+                                completed[dependencyId]?.output?.takeIf { it.isNotBlank() }?.let { "Verified output from " + dependencyId + ":\n" + it }
+                            }.joinToString("\n\n")
+                            val executionTask = if (dependencyContext.isBlank()) task else task.copy(
+                                prompt = task.prompt + "\n\nCollaborative handoff from verified prerequisite agents:\n" + dependencyContext
+                            )
+                            val output = worker.execute(executionTask, memory) { to, body ->
                                 messageBus.send(CouncilAgentMessage(task.id, task.agentId, to, body.take(4000)))
                             }
                             if (output.isBlank()) {

@@ -357,6 +357,12 @@ fun ModelCenterScreen(viewModel: AtlasViewModel) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(vertical = 8.dp)
         )
+        Text(
+            "Local/open-weight models run through a configured local inference server (such as Ollama or llama.cpp server). The server and model must be installed and reachable; model weights are not bundled in this APK.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 8.dp)
+        )
         Button(
             onClick = { showAdd = true },
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("add_provider_button")
@@ -390,6 +396,9 @@ fun ModelCenterScreen(viewModel: AtlasViewModel) {
                         OutlinedButton(onClick = { viewModel.testProvider(p, runInference = false) }) { Text("Test Connect") }
                         FilledTonalButton(onClick = { viewModel.testProvider(p, runInference = true) }) { Text("Test Inference") }
                         if (p.providerType != ProviderType.FIREBASE_AI.name) {
+                            OutlinedButton(onClick = { viewModel.benchmarkProvider(p) }) { Text("Benchmark 3x") }
+                            OutlinedButton(onClick = { viewModel.setProviderRoutingRole(p.id, "PRIMARY") }) { Text(if (p.defaultProvider) "Primary ✓" else "Set Primary") }
+                            OutlinedButton(onClick = { viewModel.setProviderRoutingRole(p.id, "FALLBACK") }) { Text(if (p.fallbackProvider) "Fallback ✓" else "Set Fallback") }
                             OutlinedButton(onClick = { editTarget = p }) { Text("Configure") }
                             IconButton(onClick = { viewModel.deleteProvider(p.id) }) {
                                 Icon(Icons.Outlined.DeleteOutline, contentDescription = "Remove provider", tint = MaterialTheme.colorScheme.error)

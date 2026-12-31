@@ -1,6 +1,5 @@
 package com.example.core.ai
 
-import com.example.core.model.ChatMessage
 import com.example.core.model.IntegrationStatus
 import com.example.core.model.ProviderConfig
 import com.example.core.model.ProviderType

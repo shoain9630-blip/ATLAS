@@ -858,6 +858,50 @@ class AtlasViewModel(
         }
     }
 
+    fun setProviderRoutingRole(providerId: String, role: String) {
+        if (role != "PRIMARY" && role != "FALLBACK") return
+        viewModelScope.launch {
+            providers.value.forEach { provider ->
+                val isTarget = provider.id == providerId
+                val updates = mapOf(
+                    "defaultProvider" to (isTarget && role == "PRIMARY"),
+                    "fallbackProvider" to (isTarget && role == "FALLBACK")
+                )
+                if (isTarget || (role == "PRIMARY" && provider.defaultProvider) || (role == "FALLBACK" && provider.fallbackProvider)) {
+                    repository.updateProvider(provider.id, updates)
+                }
+            }
+            _statusBanner.value = if (role == "PRIMARY") "Primary model route updated." else "Fallback model route updated."
+        }
+    }
+
+    fun benchmarkProvider(provider: ProviderConfig) {
+        viewModelScope.launch {
+            _statusBanner.value = "Running 3 real inference samples on ${provider.name}..."
+            val samples = mutableListOf<Long>()
+            var failure: String? = null
+            repeat(3) { index ->
+                val result = modelCenterRuntime.generate(
+                    prompt = "Reply with exactly: ATLAS_BENCHMARK_${index + 1}",
+                    candidates = listOf(provider),
+                    apiKeyFor = { id -> vault.getSecret(GuardianVault.providerKeySlot(id)) }
+                )
+                result.onSuccess { samples += it.trace.latencyMs }
+                    .onFailure { failure = it.localizedMessage ?: "Inference failed." }
+                if (failure != null) return@repeat
+            }
+            if (samples.isEmpty()) {
+                repository.updateProvider(provider.id, mapOf("status" to IntegrationStatus.FAILED.name, "lastError" to failure.orEmpty()))
+                _statusBanner.value = "Benchmark failed: ${failure.orEmpty()}"
+            } else {
+                val average = samples.average().toLong()
+                repository.updateProvider(provider.id, mapOf("status" to IntegrationStatus.OPERATIONAL.name, "lastLatencyMs" to average, "lastError" to ""))
+                repository.appendAuditLog("MODEL", "INFO", "Model Benchmark: ${provider.name}", "${samples.size}/3 inference samples succeeded; average ${average}ms; samples=${samples.joinToString()}ms", IntegrationStatus.OPERATIONAL.name)
+                _statusBanner.value = "${provider.name}: ${samples.size}/3 samples, average ${average}ms."
+            }
+        }
+    }
+
     fun deleteProvider(id: String) {
         vault.removeSecret(GuardianVault.providerKeySlot(id))
         viewModelScope.launch { repository.deleteDoc("providers", id) }

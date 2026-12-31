@@ -20,6 +20,12 @@ internal fun GitHubDeveloperPanel(viewModel: AtlasViewModel) {
     var owner by remember { mutableStateOf("shoain9630-blip") }
     var repo by remember { mutableStateOf("ATLAS") }
     var branch by remember { mutableStateOf("feature/atlas-autonomous-core") }
+    var newBranch by remember { mutableStateOf("feature/atlas-change") }
+    var prBase by remember { mutableStateOf("feature/atlas-autonomous-core") }
+    var prTitle by remember { mutableStateOf("") }
+    var prBody by remember { mutableStateOf("") }
+    var issueTitle by remember { mutableStateOf("") }
+    var issueBody by remember { mutableStateOf("") }
     var path by remember { mutableStateOf("") }
     var content by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("Choose an operation to query GitHub.") }
@@ -73,6 +79,23 @@ internal fun GitHubDeveloperPanel(viewModel: AtlasViewModel) {
                 service.listWorkflowRuns(token, owner, repo).onSuccess { runs = it; status = "Loaded ${it.size} workflow runs." }.onFailure { throw it }
             } }) { Text("CI runs") }
         }
+        OutlinedTextField(newBranch, { newBranch = it }, label = { Text("New branch name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        OutlinedButton(enabled = !loading && newBranch.isNotBlank(), onClick = { runTask {
+            service.createBranch(token, owner, repo, newBranch, branch).onSuccess { branch = newBranch; status = "Created branch $it" }.onFailure { throw it }
+        } }) { Text("Create branch from selected ref") }
+        OutlinedTextField(prBase, { prBase = it }, label = { Text("Pull request base branch") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        OutlinedTextField(prTitle, { prTitle = it }, label = { Text("Pull request title") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        OutlinedTextField(prBody, { prBody = it }, label = { Text("Pull request description") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
+        OutlinedButton(enabled = !loading && prTitle.isNotBlank(), onClick = { runTask {
+            service.createPullRequest(token, owner, repo, prTitle, prBody, branch, prBase).onSuccess { status = "Pull request created: $it"; prTitle = "" }.onFailure { throw it }
+        } }) { Text("Create pull request") }
+        OutlinedTextField(issueTitle, { issueTitle = it }, label = { Text("New issue title") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        OutlinedTextField(issueBody, { issueBody = it }, label = { Text("New issue description") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
+        OutlinedButton(enabled = !loading && issueTitle.isNotBlank(), onClick = {
+            viewModel.createGitHubIssue("$owner/$repo", issueTitle, issueBody)
+            status = "Issue creation requested; verify the returned status banner."
+            issueTitle = ""
+        }) { Text("Create issue") }
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
         entries.forEach { entry ->

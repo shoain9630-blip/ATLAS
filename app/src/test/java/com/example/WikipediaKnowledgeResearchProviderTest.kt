@@ -3,7 +3,10 @@ package com.example
 import com.example.core.ai.WikipediaKnowledgeResearchProvider
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 
+@RunWith(RobolectricTestRunner::class)
 class WikipediaKnowledgeResearchProviderTest {
     @Test fun parsesOnlyIdentifiableHttpsWikipediaEvidence() {
         val json = """{"query":{"search":[

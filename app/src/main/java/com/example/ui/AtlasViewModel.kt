@@ -21,6 +21,8 @@ import com.example.core.ai.QueenOrchestrator
 import com.example.core.ai.VoiceController
 import com.example.core.data.AtlasFirestoreRepository
 import com.example.core.data.WorkspacePrefsRepository
+import com.example.core.data.TerminalSessionStore
+import com.example.core.data.TerminalSessionRecord
 import com.example.core.execution.*
 import com.example.core.model.*
 import com.example.core.security.GuardianVault
@@ -37,6 +39,7 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 
 private const val TAG = "AtlasViewModel"
 
@@ -77,6 +80,11 @@ class AtlasViewModel(
     private val context = appContext.applicationContext
     private val modelCenterRuntime = ModelCenterRuntime()
     val terminalEngine = AtlasTerminalEngine(prefs.workspaceRoot)
+    private val terminalSessionStore = TerminalSessionStore(context)
+    private val _terminalSessions = MutableStateFlow<List<TerminalSessionRecord>>(emptyList())
+    val terminalSessions: StateFlow<List<TerminalSessionRecord>> = _terminalSessions.asStateFlow()
+    private val _activeTerminalSessionId = MutableStateFlow("")
+    val activeTerminalSessionId: StateFlow<String> = _activeTerminalSessionId.asStateFlow()
 
     private var generationJob: Job? = null
     private var messageObserverJob: Job? = null
@@ -200,6 +208,7 @@ class AtlasViewModel(
     val genesisOutput: StateFlow<String> = _genesisOutput.asStateFlow()
 
     init {
+        restoreTerminalSessions()
         registerTerminalTool()
         viewModelScope.launch {
             val displayName = Firebase.auth.currentUser?.displayName ?: "Operator"
@@ -384,9 +393,7 @@ class AtlasViewModel(
                     providers.value,
                     _selectedModelOverride.value
                 )
-                val useCouncil = routePreview.complexity == "HIGH" && attachment == null &&
-                    _selectedAgentOverride.value == "QUEEN AI" && agents.value.count { it.enabled } >= 2
-                val modelCenterResult = if (!useCouncil && attachment?.imageBitmap == null && externalCandidates.isNotEmpty()) {
+                val modelCenterResult = if (attachment?.imageBitmap == null && externalCandidates.isNotEmpty()) {
                     _streamingStatus.value = "Model Center routing across ${externalCandidates.size} provider(s)..."
                     modelCenterRuntime.generate(
                         prompt = buildString {
@@ -405,25 +412,7 @@ class AtlasViewModel(
                     }
                 } else null
 
-                val result = if (useCouncil) {
-                    val councilWorker = if (externalCandidates.isNotEmpty()) AgentWorker { task ->
-                        val generated = modelCenterRuntime.generate(
-                            prompt = task.prompt,
-                            candidates = externalCandidates,
-                            apiKeyFor = { providerId -> vault.getSecret(GuardianVault.providerKeySlot(providerId)) },
-                            onAttempt = { providerName -> _streamingStatus.value = "${task.agentId}: trying $providerName..." }
-                        ).getOrElse { throw it }
-                        AgentTaskResult(task.id, task.agentId, true, generated.text, latencyMs = generated.trace.latencyMs)
-                    } else null
-                    queen.executeCouncilChat(
-                        userPrompt = prompt,
-                        historyMessages = currentMessages,
-                        memories = memories.value,
-                        availableAgents = agents.value,
-                        worker = councilWorker,
-                        onProgress = { _streamingStatus.value = it }
-                    ).also { _streamingText.value = it.text }
-                } else if (modelCenterResult != null) {
+                val result = if (modelCenterResult != null) {
                     repository.updateProvider(
                         modelCenterResult.providerId,
                         mapOf(
@@ -435,7 +424,18 @@ class AtlasViewModel(
                     _streamingText.value = modelCenterResult.text
                     QueenOrchestrationResult(modelCenterResult.text, modelCenterResult.trace)
                 } else {
-                    queen.executeStreamingChat(
+                    val useCouncil = routePreview.complexity == "HIGH" && attachment == null &&
+                        _selectedAgentOverride.value == "QUEEN AI" && agents.value.count { it.enabled } >= 2
+                    if (useCouncil) {
+                        queen.executeCouncilChat(
+                            userPrompt = prompt,
+                            historyMessages = currentMessages,
+                            memories = memories.value,
+                            availableAgents = agents.value,
+                            onProgress = { _streamingStatus.value = it }
+                        ).also { _streamingText.value = it.text }
+                    } else {
+                        queen.executeStreamingChat(
                             userPrompt = prompt,
                             historyMessages = currentMessages,
                             memories = memories.value,
@@ -572,9 +572,10 @@ class AtlasViewModel(
                 if (command.isBlank()) return ToolResult(false, error = "Terminal command is empty.")
                 val workingDir = File(context.parameters["working_dir"] ?: context.workspaceRoot)
                 val result = terminalEngine.execute(command, workingDir, agents.value, providers.value, memories.value.size, missions.value.size)
+                val nextHistory = if (result.shouldClear) emptyList() else (_terminalHistory.value + result.entry).takeLast(300)
                 _terminalDir.value = result.newWorkingDir
-                if (result.shouldClear) _terminalHistory.value = emptyList()
-                else _terminalHistory.value = (_terminalHistory.value + result.entry).takeLast(300)
+                _terminalHistory.value = nextHistory
+                persistActiveTerminalSession(result.newWorkingDir, nextHistory)
                 refreshWorkspaceFiles()
                 return ToolResult(!result.entry.isError, output = if (result.entry.isError) "" else result.entry.output,
                     error = if (result.entry.isError) result.entry.output else "")
@@ -1132,6 +1133,109 @@ class AtlasViewModel(
     }
 
     // --- Terminal ---
+    private fun initialTerminalHistory(): List<TerminalEntry> = listOf(
+        TerminalEntry(
+            0L, "status",
+            "ATLAS CORE Sandboxed Terminal ready at /workspace. Type 'help' for built-in commands.",
+            false, "/workspace", System.currentTimeMillis()
+        )
+    )
+
+    private fun restoreTerminalSessions() {
+        val snapshot = terminalSessionStore.load(prefs.workspaceRoot)
+        val restored = snapshot.sessions.ifEmpty {
+            listOf(TerminalSessionRecord("default", "Terminal 1", "", initialTerminalHistory(), System.currentTimeMillis(), System.currentTimeMillis()))
+        }.map { session ->
+            if (session.history.isEmpty()) session.copy(history = initialTerminalHistory()) else session
+        }
+        _terminalSessions.value = restored
+        _activeTerminalSessionId.value = snapshot.activeSessionId.takeIf { id -> restored.any { it.id == id } } ?: restored.first().id
+        syncActiveTerminalSession()
+        persistTerminalSessions()
+    }
+
+    private fun syncActiveTerminalSession() {
+        val session = _terminalSessions.value.firstOrNull { it.id == _activeTerminalSessionId.value } ?: return
+        val root = prefs.workspaceRoot.canonicalFile
+        val candidate = File(root, session.workingDirectory).canonicalFile
+        val safeDir = if ((candidate == root || candidate.path.startsWith(root.path + File.separator)) && candidate.isDirectory) candidate else root
+        _terminalDir.value = safeDir
+        _terminalHistory.value = session.history
+    }
+
+    private fun persistTerminalSessions() {
+        terminalSessionStore.save(_terminalSessions.value, _activeTerminalSessionId.value)
+    }
+
+    private fun persistActiveTerminalSession(directory: File, history: List<TerminalEntry>) {
+        val root = prefs.workspaceRoot.canonicalFile
+        val current = directory.canonicalFile
+        val relative = if (current == root) "" else if (current.path.startsWith(root.path + File.separator)) current.relativeTo(root).path else ""
+        val now = System.currentTimeMillis()
+        _terminalSessions.value = _terminalSessions.value.map { session ->
+            if (session.id == _activeTerminalSessionId.value) session.copy(
+                workingDirectory = relative,
+                history = history.takeLast(300),
+                updatedAt = now
+            ) else session
+        }
+        persistTerminalSessions()
+    }
+
+    fun selectTerminalSession(sessionId: String) {
+        if (_terminalSessions.value.none { it.id == sessionId }) return
+        _activeTerminalSessionId.value = sessionId
+        syncActiveTerminalSession()
+        persistTerminalSessions()
+    }
+
+    fun createTerminalSession(): Boolean {
+        val current = _terminalSessions.value
+        if (current.size >= 12) {
+            _statusBanner.value = "Maximum of 12 terminal sessions reached."
+            return false
+        }
+        val now = System.currentTimeMillis()
+        val session = TerminalSessionRecord(
+            id = UUID.randomUUID().toString(),
+            name = "Terminal ${current.size + 1}",
+            workingDirectory = "",
+            history = initialTerminalHistory(),
+            createdAt = now,
+            updatedAt = now
+        )
+        _terminalSessions.value = current + session
+        _activeTerminalSessionId.value = session.id
+        syncActiveTerminalSession()
+        persistTerminalSessions()
+        return true
+    }
+
+    fun renameTerminalSession(sessionId: String, newName: String) {
+        val cleanName = newName.trim().take(32)
+        if (cleanName.isBlank()) return
+        _terminalSessions.value = _terminalSessions.value.map { session ->
+            if (session.id == sessionId) session.copy(name = cleanName, updatedAt = System.currentTimeMillis()) else session
+        }
+        persistTerminalSessions()
+    }
+
+    fun closeTerminalSession(sessionId: String) {
+        val current = _terminalSessions.value
+        if (current.size <= 1) {
+            _statusBanner.value = "At least one terminal session must remain open."
+            return
+        }
+        val remaining = current.filterNot { it.id == sessionId }
+        if (remaining.size == current.size) return
+        _terminalSessions.value = remaining
+        if (_activeTerminalSessionId.value == sessionId) {
+            _activeTerminalSessionId.value = remaining.first().id
+            syncActiveTerminalSession()
+        }
+        persistTerminalSessions()
+    }
+
     fun runTerminalCommand(rawCommand: String) {
         val result = terminalEngine.execute(
             rawCommand = rawCommand,
@@ -1141,8 +1245,10 @@ class AtlasViewModel(
             memoryCount = memories.value.size,
             missionCount = missions.value.size
         )
+        val nextHistory = if (result.shouldClear) emptyList() else (_terminalHistory.value + result.entry).takeLast(120)
         _terminalDir.value = result.newWorkingDir
-        _terminalHistory.value = if (result.shouldClear) emptyList() else (_terminalHistory.value + result.entry).takeLast(120)
+        _terminalHistory.value = nextHistory
+        persistActiveTerminalSession(result.newWorkingDir, nextHistory)
         refreshWorkspaceFiles()
         viewModelScope.launch {
             repository.appendAuditLog(

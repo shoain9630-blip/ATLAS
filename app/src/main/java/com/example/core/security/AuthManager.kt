@@ -9,7 +9,6 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
-import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -47,9 +46,12 @@ fun attemptAutoSignIn(
         onUnauthenticated()
         return
     }
-    val clientId = try {
-        context.getString(R.string.default_web_client_id)
-    } catch (_: Exception) {
+    val clientId = context.resources
+        .getIdentifier("default_web_client_id", "string", context.packageName)
+        .takeIf { it != 0 }
+        ?.let(context::getString)
+        .orEmpty()
+    if (clientId.isBlank()) {
         onUnauthenticated()
         return
     }
@@ -91,10 +93,13 @@ fun onGoogleSignInClicked(
         onAuthError("Unable to launch Google Sign-In without an Activity context.")
         return
     }
-    val clientId = try {
-        context.getString(R.string.default_web_client_id)
-    } catch (_: Exception) {
-        onAuthError("Google Sign-In configuration missing: default_web_client_id not found.")
+    val clientId = context.resources
+        .getIdentifier("default_web_client_id", "string", context.packageName)
+        .takeIf { it != 0 }
+        ?.let(context::getString)
+        .orEmpty()
+    if (clientId.isBlank()) {
+        onAuthError("Google Sign-In configuration missing: add the Firebase google-services.json for this Android app.")
         return
     }
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()

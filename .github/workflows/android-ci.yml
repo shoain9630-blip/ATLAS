@@ -27,7 +27,7 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
       - name: Run Android unit tests
-        run: gradle --no-daemon testDebugUnitTest
+        run: gradle --no-daemon -Drobolectric.dependency.repo.url=https://repo.maven.apache.org/maven2 testDebugUnitTest
       - name: Generate ephemeral debug signing keystore
         run: |
           keytool -genkeypair -v \

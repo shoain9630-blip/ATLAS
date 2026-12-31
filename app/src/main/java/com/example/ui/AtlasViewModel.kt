@@ -17,6 +17,9 @@ import com.example.core.ai.MediaStudioAiEngine
 import com.example.core.ai.QueenOrchestrator
 import com.example.core.ai.QueenOrchestrationResult
 import com.example.core.ai.ModelCenterRuntime
+import com.example.core.ai.LocalModelStore
+import com.example.core.ai.InstalledLocalModel
+import com.example.core.ai.NativeLocalModelRuntime
 import com.example.core.ai.VoiceController
 import com.example.core.data.AtlasFirestoreRepository
 import com.example.core.data.WorkspacePrefsRepository
@@ -78,6 +81,12 @@ class AtlasViewModel(
 
     private val context = appContext.applicationContext
     private val modelCenterRuntime = ModelCenterRuntime()
+    private val localModelStore = LocalModelStore(context)
+    private val nativeLocalModelRuntime = NativeLocalModelRuntime(context)
+    private val _localModels = MutableStateFlow(localModelStore.listModels())
+    val localModels: StateFlow<List<InstalledLocalModel>> = _localModels.asStateFlow()
+    private val _localModelStatus = MutableStateFlow("No on-device model loaded.")
+    val localModelStatus: StateFlow<String> = _localModelStatus.asStateFlow()
     val terminalEngine = AtlasTerminalEngine(prefs.workspaceRoot)
 
     private var generationJob: Job? = null
@@ -440,26 +449,59 @@ class AtlasViewModel(
                     providers.value,
                     _selectedModelOverride.value
                 )
-                val modelCenterResult = if (attachment?.imageBitmap == null && externalCandidates.isNotEmpty()) {
+                val networkAvailable = runCatching {
+                    val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+                    connectivity.activeNetwork?.let(connectivity::getNetworkCapabilities)
+                        ?.let { caps ->
+                            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                                caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                        } == true
+                }.getOrDefault(false)
+                val localPrompt = buildString {
+                    currentMessages.takeLast(8).forEach { message -> appendLine("${message.role}: ${message.content}") }
+                    memories.value.sortedByDescending { it.importance }.take(6).forEach { memory ->
+                        appendLine("Relevant memory — ${memory.title}: ${memory.content.take(700)}")
+                    }
+                    appendLine("user: $prompt")
+                    attachment?.documentText?.takeIf { it.isNotBlank() }?.let { appendLine("Attached document:\n$it") }
+                }
+                val preferNativeLocal = attachment?.imageBitmap == null && nativeLocalModelRuntime.isLoaded &&
+                    (_selectedModelOverride.value == "LOCAL" || !networkAvailable || externalCandidates.isEmpty())
+                val localResult = if (preferNativeLocal) {
+                    _streamingStatus.value = "Running native on-device model ${nativeLocalModelRuntime.loadedModelName}..."
+                    runCatching { nativeLocalModelRuntime.generate(localPrompt) }
+                        .onFailure { _localModelStatus.value = "Local inference failed: ${it.localizedMessage}" }
+                        .getOrNull()
+                } else null
+
+                val modelCenterResult = if (localResult == null && attachment?.imageBitmap == null && externalCandidates.isNotEmpty()) {
                     _streamingStatus.value = "Model Center routing across ${externalCandidates.size} provider(s)..."
                     modelCenterRuntime.generate(
-                        prompt = buildString {
-                            currentMessages.takeLast(8).forEach { message ->
-                                appendLine("${message.role}: ${message.content}")
-                            }
-                            appendLine("user: $prompt")
-                            attachment?.documentText?.takeIf { it.isNotBlank() }?.let { appendLine("Attached document:\n$it") }
-                        },
+                        prompt = localPrompt,
                         candidates = externalCandidates,
                         apiKeyFor = { providerId -> vault.getSecret(GuardianVault.providerKeySlot(providerId)) },
                         onAttempt = { providerName -> _streamingStatus.value = "Trying $providerName..." }
                     ).getOrElse { error ->
-                        _statusBanner.value = "Configured providers unavailable; QUEEN cloud fallback: ${error.localizedMessage ?: "request failed"}"
+                        _statusBanner.value = "Configured providers unavailable: ${error.localizedMessage ?: "request failed"}"
                         null
                     }
                 } else null
+                val localFallbackResult = if (localResult == null && modelCenterResult == null && attachment?.imageBitmap == null && nativeLocalModelRuntime.isLoaded) {
+                    _streamingStatus.value = "Cloud providers unavailable; switching to native local inference..."
+                    runCatching { nativeLocalModelRuntime.generate(localPrompt) }.getOrNull()
+                } else null
 
-                val result = if (modelCenterResult != null) {
+                val result = if (localResult != null || localFallbackResult != null) {
+                    val local = localResult ?: localFallbackResult!!
+                    _streamingText.value = local.text
+                    QueenOrchestrationResult(local.text, QueenExecutionTrace(
+                        intent = "LOCAL_INFERENCE", complexity = if (prompt.length > 500) "HIGH" else "MEDIUM",
+                        selectedModel = "On-device LiteRT-LM / ${local.modelName}", selectedAgent = "QUEEN AI",
+                        fallbackUsed = localFallbackResult != null,
+                        fallbackReason = if (localFallbackResult != null) "Cloud providers were unavailable; switched to on-device inference." else "",
+                        planSteps = emptyList(), verificationStatus = "RESPONSE_RECEIVED_UNVERIFIED", latencyMs = local.latencyMs
+                    ))
+                } else if (modelCenterResult != null) {
                     repository.updateProvider(
                         modelCenterResult.providerId,
                         mapOf(
@@ -1079,6 +1121,60 @@ class AtlasViewModel(
         setModelOverride(if (agent.preferredModel.startsWith("gemini-")) agent.preferredModel else "AUTO")
         _currentDestination.value = AtlasDestination.HOME
         _statusBanner.value = "Delegation locked to ${agent.name}."
+    }
+
+    // --- Native on-device LiteRT-LM models ---
+    fun refreshLocalModels() { _localModels.value = localModelStore.listModels() }
+
+    fun downloadLocalModel(name: String, url: String, sha256: String) {
+        viewModelScope.launch {
+            _localModelStatus.value = "Downloading and verifying $name..."
+            runCatching {
+                localModelStore.download(name, url, sha256) { done, total ->
+                    _localModelStatus.value = if (total > 0L) {
+                        "Downloading $name: ${(done * 100L / total).coerceIn(0L, 100L)}%"
+                    } else "Downloading $name: ${done / (1024L * 1024L)} MB"
+                }
+            }.onSuccess { file ->
+                refreshLocalModels()
+                _localModelStatus.value = "Verified and installed ${file.name}. Load it to start offline inference."
+                repository.appendAuditLog("MODEL", "INFO", "Local model installed", "${file.name} (${file.length()} bytes), SHA-256 verified.", "INSTALLED")
+            }.onFailure { error ->
+                _localModelStatus.value = "Model install failed: ${error.localizedMessage ?: error.javaClass.simpleName}"
+            }
+        }
+    }
+
+    fun loadLocalModel(fileName: String) {
+        viewModelScope.launch {
+            _localModelStatus.value = "Loading native model on CPU..."
+            runCatching { nativeLocalModelRuntime.load(localModelStore.resolve(fileName)) }
+                .onSuccess {
+                    _localModelStatus.value = "Loaded ${nativeLocalModelRuntime.loadedModelName}. Local inference is ready; it can answer without internet."
+                    repository.appendAuditLog("MODEL", "INFO", "Native local model loaded", nativeLocalModelRuntime.loadedModelName, "OPERATIONAL")
+                }
+                .onFailure { error -> _localModelStatus.value = "Local model load failed: ${error.localizedMessage ?: error.javaClass.simpleName}" }
+        }
+    }
+
+    fun unloadLocalModel() {
+        viewModelScope.launch {
+            runCatching { nativeLocalModelRuntime.unload() }
+                .onSuccess { _localModelStatus.value = "Local model unloaded; native memory released." }
+                .onFailure { _localModelStatus.value = "Model unload failed: ${it.localizedMessage}" }
+        }
+    }
+
+    fun deleteLocalModel(fileName: String) {
+        viewModelScope.launch {
+            if (nativeLocalModelRuntime.loadedModelPath == runCatching { localModelStore.resolve(fileName).canonicalPath }.getOrNull()) {
+                _localModelStatus.value = "Unload the active model before deleting it."
+                return@launch
+            }
+            runCatching { localModelStore.delete(fileName) }
+                .onSuccess { refreshLocalModels(); _localModelStatus.value = "Removed $fileName from app-private storage." }
+                .onFailure { _localModelStatus.value = "Model removal failed: ${it.localizedMessage}" }
+        }
     }
 
     // --- Model Center / Providers ---

@@ -20,6 +20,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.model.*
+import com.example.core.ai.InstalledLocalModel
 import com.example.ui.AtlasViewModel
 import com.example.ui.components.AtlasCard
 import com.example.ui.components.EmptyStatePanel
@@ -438,6 +439,11 @@ fun AgentCouncilScreen(viewModel: AtlasViewModel) {
 fun ModelCenterScreen(viewModel: AtlasViewModel) {
     BackHandler { viewModel.navigateTo(AtlasDestination.HOME) }
     val providers by viewModel.providers.collectAsStateWithLifecycle()
+    val localModels by viewModel.localModels.collectAsStateWithLifecycle()
+    val localModelStatus by viewModel.localModelStatus.collectAsStateWithLifecycle()
+    var localModelName by remember { mutableStateOf("gemma3-1b-it") }
+    var localModelUrl by remember { mutableStateOf("") }
+    var localModelSha by remember { mutableStateOf("") }
     var editTarget by remember { mutableStateOf<ProviderConfig?>(null) }
     var showAdd by remember { mutableStateOf(false) }
 
@@ -449,11 +455,32 @@ fun ModelCenterScreen(viewModel: AtlasViewModel) {
             modifier = Modifier.padding(vertical = 8.dp)
         )
         Text(
-            "Local/open-weight models run through a configured local inference server (such as Ollama or llama.cpp server). The server and model must be installed and reachable; model weights are not bundled in this APK.",
+            "Native local inference uses Google's LiteRT-LM CPU runtime. Downloaded .litertlm model files stay in ATLAS app-private storage and are not bundled into the APK. Server-based Ollama/OpenAI-compatible providers remain available below.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(bottom = 8.dp)
         )
+        AtlasCard {
+            Text("Native on-device models (.litertlm)", style = MaterialTheme.typography.titleMedium)
+            Text("Paste a direct HTTPS model file URL and its published SHA-256 checksum. Keep the model small for low-RAM phones.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedTextField(value = localModelName, onValueChange = { localModelName = it }, label = { Text("Model file name (without extension)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = localModelUrl, onValueChange = { localModelUrl = it }, label = { Text("Direct HTTPS .litertlm download URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = localModelSha, onValueChange = { localModelSha = it }, label = { Text("SHA-256 checksum (64 hex characters)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            Button(onClick = { viewModel.downloadLocalModel(localModelName.trim(), localModelUrl.trim(), localModelSha.trim()) }, enabled = localModelName.isNotBlank() && localModelUrl.startsWith("https://") && localModelSha.length == 64, modifier = Modifier.fillMaxWidth()) { Text("Download & Verify Model") }
+            Text(localModelStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (localModels.isEmpty()) Text("No native models installed yet.", style = MaterialTheme.typography.bodySmall)
+            localModels.forEach { model ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(model.fileName, style = MaterialTheme.typography.bodyMedium)
+                        Text("${model.sizeBytes / (1024L * 1024L)} MB", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    TextButton(onClick = { viewModel.loadLocalModel(model.fileName) }) { Text("Load") }
+                    IconButton(onClick = { viewModel.deleteLocalModel(model.fileName) }) { Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete local model", tint = MaterialTheme.colorScheme.error) }
+                }
+            }
+            OutlinedButton(onClick = { viewModel.unloadLocalModel() }, modifier = Modifier.fillMaxWidth()) { Text("Unload active local model") }
+        }
         Button(
             onClick = { showAdd = true },
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("add_provider_button")

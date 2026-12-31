@@ -4,7 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.core.data.WorkspacePrefsRepository
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -16,7 +16,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class WorkspacePrefsRepositoryTest {
     @Test
-    fun learningFeedbackSurvivesRepositoryRecreation() = runTest {
+    fun learningFeedbackSurvivesRepositoryRecreation() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val firstRepository = WorkspacePrefsRepository(context)
         val category = "persistence-regression"

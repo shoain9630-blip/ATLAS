@@ -14,12 +14,15 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.core.ai.ExternalProviderAdapter
 import com.example.core.ai.MediaStudioAiEngine
+import com.example.core.ai.MemoryIntelligence
+import com.example.core.ai.ModelCenterRuntime
+import com.example.core.ai.QueenOrchestrationResult
 import com.example.core.ai.QueenOrchestrator
 import com.example.core.ai.VoiceController
 import com.example.core.data.AtlasFirestoreRepository
 import com.example.core.data.WorkspacePrefsRepository
+import com.example.core.execution.*
 import com.example.core.model.*
-import com.example.core.notifications.AtlasNotifications
 import com.example.core.security.GuardianVault
 import com.example.core.tools.AtlasTerminalEngine
 import com.example.core.tools.GitHubAccountInfo
@@ -72,6 +75,7 @@ class AtlasViewModel(
 ) : ViewModel() {
 
     private val context = appContext.applicationContext
+    private val modelCenterRuntime = ModelCenterRuntime()
     val terminalEngine = AtlasTerminalEngine(prefs.workspaceRoot)
 
     private var generationJob: Job? = null
@@ -106,6 +110,11 @@ class AtlasViewModel(
     val automations: StateFlow<List<AutomationWorkflow>> = safeListState(repository.observeAutomations())
     val projects: StateFlow<List<ProjectRecord>> = safeListState(repository.observeProjects())
     val auditLogs: StateFlow<List<AuditLog>> = safeListState(repository.observeAuditLogs())
+
+    init {
+        // Expired short-term/working memories are pruned on app-session startup.
+        viewModelScope.launch { repository.pruneExpiredMemories() }
+    }
     val devices: StateFlow<List<ConnectedDevice>> = safeListState(repository.observeDevices())
 
     val themeMode: StateFlow<String> = prefs.themeMode
@@ -143,6 +152,8 @@ class AtlasViewModel(
 
     private val _lastTrace = MutableStateFlow<QueenExecutionTrace?>(null)
     val lastTrace: StateFlow<QueenExecutionTrace?> = _lastTrace.asStateFlow()
+    private val _activeExecutionMission = MutableStateFlow<MissionSnapshot?>(null)
+    val activeExecutionMission: StateFlow<MissionSnapshot?> = _activeExecutionMission.asStateFlow()
 
     private val _pendingAttachment = MutableStateFlow<PendingAttachment?>(null)
     val pendingAttachment: StateFlow<PendingAttachment?> = _pendingAttachment.asStateFlow()
@@ -189,6 +200,7 @@ class AtlasViewModel(
     val genesisOutput: StateFlow<String> = _genesisOutput.asStateFlow()
 
     init {
+        registerTerminalTool()
         viewModelScope.launch {
             val displayName = Firebase.auth.currentUser?.displayName ?: "Operator"
             repository.ensureWorkspaceBootstrapped(displayName)
@@ -368,28 +380,64 @@ class AtlasViewModel(
                     attachmentSummary = attachment?.label
                 )
 
-                val result = queen.executeStreamingChat(
-                    userPrompt = prompt,
-                    historyMessages = currentMessages,
-                    memories = memories.value,
-                    availableAgents = agents.value,
-                    manualModelOverride = _selectedModelOverride.value,
-                    manualAgentOverride = _selectedAgentOverride.value,
-                    attachedImage = attachment?.imageBitmap,
-                    attachedDocumentText = attachment?.documentText,
-                    onDelta = { accumulated, modelUsed, fallback ->
-                        _streamingText.value = accumulated
-                        _streamingStatus.value = if (fallback) {
-                            "Fallback active: streaming from $modelUsed..."
-                        } else {
-                            "Streaming from $modelUsed..."
-                        }
-                    }
+                val externalCandidates = ModelCenterRuntime.orderedProviders(
+                    providers.value,
+                    _selectedModelOverride.value
                 )
+                val modelCenterResult = if (attachment?.imageBitmap == null && externalCandidates.isNotEmpty()) {
+                    _streamingStatus.value = "Model Center routing across ${externalCandidates.size} provider(s)..."
+                    modelCenterRuntime.generate(
+                        prompt = buildString {
+                            currentMessages.takeLast(8).forEach { message ->
+                                appendLine("${message.role}: ${message.content}")
+                            }
+                            appendLine("user: $prompt")
+                            attachment?.documentText?.takeIf { it.isNotBlank() }?.let { appendLine("Attached document:\n$it") }
+                        },
+                        candidates = externalCandidates,
+                        apiKeyFor = { providerId -> vault.getSecret(GuardianVault.providerKeySlot(providerId)) },
+                        onAttempt = { providerName -> _streamingStatus.value = "Trying $providerName..." }
+                    ).getOrElse { error ->
+                        _statusBanner.value = "Configured providers unavailable; QUEEN cloud fallback: ${error.localizedMessage ?: "request failed"}"
+                        null
+                    }
+                } else null
+
+                val result = if (modelCenterResult != null) {
+                    repository.updateProvider(
+                        modelCenterResult.providerId,
+                        mapOf(
+                            "status" to IntegrationStatus.OPERATIONAL.name,
+                            "lastLatencyMs" to modelCenterResult.trace.latencyMs,
+                            "lastError" to ""
+                        )
+                    )
+                    _streamingText.value = modelCenterResult.text
+                    QueenOrchestrationResult(modelCenterResult.text, modelCenterResult.trace)
+                } else {
+                    queen.executeStreamingChat(
+                        userPrompt = prompt,
+                        historyMessages = currentMessages,
+                        memories = memories.value,
+                        availableAgents = agents.value,
+                        manualModelOverride = _selectedModelOverride.value,
+                        manualAgentOverride = _selectedAgentOverride.value,
+                        attachedImage = attachment?.imageBitmap,
+                        attachedDocumentText = attachment?.documentText,
+                        onDelta = { accumulated, modelUsed, fallback ->
+                            _streamingText.value = accumulated
+                            _streamingStatus.value = if (fallback) {
+                                "Fallback active: streaming from $modelUsed..."
+                            } else {
+                                "Streaming from $modelUsed..."
+                            }
+                        }
+                    )
+                }
 
                 _lastTrace.value = result.trace
                 val planText = buildString {
-                    appendLine("Intent: ${result.trace.intent} • Complexity: ${result.trace.complexity}")
+                    appendLine("Intent: ${result.trace.intent} Ã¢ÂÂ¢ Complexity: ${result.trace.complexity}")
                     appendLine("Latency: ${result.trace.latencyMs}ms")
                     if (result.trace.fallbackUsed) appendLine("Fallback: ${result.trace.fallbackReason}")
                     result.trace.planSteps.forEachIndexed { idx, s -> appendLine("${idx + 1}. $s") }
@@ -426,20 +474,44 @@ class AtlasViewModel(
                     voiceController.speak(result.text)
                 }
 
-                if (autoMemoryExtract.value && !vault.containsLikelySecret(prompt) &&
-                    prompt.length >= 28 && listOf("remember", "prefer", "always", "project", "architecture").any { it in prompt.lowercase() }
-                ) {
-                    repository.saveMemory(
-                        MemoryRecord(
-                            userId = userId,
-                            category = MemoryCategory.CONVERSATIONAL.name,
-                            title = prompt.take(60),
-                            content = prompt.take(600),
-                            tags = listOf("auto", result.trace.intent.lowercase()),
-                            importance = 6L,
-                            sourceChatId = chatId
-                        )
+                if (autoMemoryExtract.value && !vault.containsLikelySecret(prompt)) {
+                    val candidate = MemoryIntelligence.extractCandidate(
+                        text = prompt,
+                        sourceChatId = chatId,
+                        agentId = agents.value.firstOrNull { it.name == result.trace.selectedAgent }?.id.orEmpty()
                     )
+                    if (candidate != null) {
+                        val duplicate = MemoryIntelligence.findDuplicate(candidate, memories.value)
+                        if (duplicate != null) {
+                            repository.updateMemory(duplicate.copy(
+                                title = candidate.title,
+                                content = candidate.content,
+                                category = candidate.category,
+                                tags = (duplicate.tags + candidate.tags).distinct().take(10),
+                                importance = maxOf(duplicate.importance, candidate.importance),
+                                summary = candidate.summary,
+                                fingerprint = candidate.fingerprint,
+                                expiresAtEpochMs = candidate.expiresAtEpochMs,
+                                sourceChatId = chatId
+                            ))
+                        } else {
+                            repository.saveMemory(MemoryRecord(
+                                userId = userId,
+                                category = candidate.category,
+                                title = candidate.title,
+                                content = candidate.content,
+                                tags = candidate.tags,
+                                importance = candidate.importance,
+                                sourceChatId = chatId,
+                                projectId = candidate.projectId,
+                                agentId = candidate.agentId,
+                                privacy = candidate.privacy,
+                                summary = candidate.summary,
+                                expiresAtEpochMs = candidate.expiresAtEpochMs,
+                                fingerprint = candidate.fingerprint
+                            ))
+                        }
+                    }
                 }
             } catch (e: CancellationException) {
                 _streamingStatus.value = "Generation stopped."
@@ -472,6 +544,85 @@ class AtlasViewModel(
         }
     }
 
+
+    private fun registerTerminalTool() {
+        queen.registerTool(object : AtlasTool {
+            override val descriptor = ToolDescriptor(
+                id = "terminal.workspace", name = "ATLAS Workspace Terminal",
+                description = "Executes commands in the built-in workspace-confined terminal.",
+                permission = "terminal.execute"
+            )
+            override suspend fun execute(context: ToolExecutionContext): ToolResult {
+                val command = context.parameters["command"].orEmpty()
+                if (command.isBlank()) return ToolResult(false, error = "Terminal command is empty.")
+                val workingDir = File(context.parameters["working_dir"] ?: context.workspaceRoot)
+                val result = terminalEngine.execute(command, workingDir, agents.value, providers.value, memories.value.size, missions.value.size)
+                _terminalDir.value = result.newWorkingDir
+                if (result.shouldClear) _terminalHistory.value = emptyList()
+                else _terminalHistory.value = (_terminalHistory.value + result.entry).takeLast(300)
+                refreshWorkspaceFiles()
+                return ToolResult(!result.entry.isError, output = if (result.entry.isError) "" else result.entry.output,
+                    error = if (result.entry.isError) result.entry.output else "")
+            }
+        })
+    }
+
+    fun executeTerminalTool(command: String, approvalGranted: Boolean = false): Job = viewModelScope.launch {
+        val requiresApproval = requireTerminalApproval.value && terminalEngine.isDestructiveCommand(command)
+        val outcome = queen.executeRegisteredTool("terminal.workspace", ToolExecutionContext(
+            missionId = _activeExecutionMission.value?.id.orEmpty(), userId = userId,
+            workspaceRoot = prefs.workspaceRoot.absolutePath,
+            parameters = mapOf("command" to command, "working_dir" to terminalDir.value.absolutePath,
+                "approval_required" to requiresApproval.toString())
+        ), approvalGranted)
+        val ok = outcome.status == ToolExecutionStatus.SUCCEEDED
+        val detail = if (ok) outcome.output else outcome.error.ifBlank { outcome.status.name }
+        repository.appendAuditLog("TERMINAL", if (ok) "INFO" else "WARN", "QUEEN Tool Execution: terminal.workspace", detail.take(4000), outcome.status.name)
+        if (!ok) _statusBanner.value = detail
+    }
+
+    suspend fun executeAgentTasks(tasks: List<AgentTask>, worker: AgentWorker): List<AgentTaskResult> =
+        queen.executeAgentTasks(tasks, worker)
+
+    suspend fun createExecutionMission(goal: String, steps: List<String>, assignedAgents: List<String> = emptyList()): Result<MissionSnapshot> {
+        val cleanGoal = goal.trim().take(4000)
+        if (cleanGoal.isBlank()) return Result.failure(IllegalArgumentException("Mission goal is required."))
+        val now = System.currentTimeMillis()
+        val draft = MissionSnapshot("", cleanGoal.lineSequence().first().take(200), MissionLifecycleState.QUEUED,
+            steps.take(100).mapIndexed { i, title -> MissionStepSnapshot("step-${i + 1}", title.take(300)) }, now, now)
+        val saved = repository.saveMission(MissionRecord(
+            title = draft.title, goal = cleanGoal, status = draft.state.toFirestoreMissionStatus(),
+            assignedAgents = assignedAgents.distinct().take(10),
+            stepsSummary = draft.steps.joinToString("\n") { "${it.id}|${it.title}|${it.state.name}" },
+            progress = draft.progressPercent.toLong()
+        ))
+        return saved.map { id -> draft.copy(id = id).also { _activeExecutionMission.value = it } }
+    }
+
+    suspend fun persistExecutionMission(snapshot: MissionSnapshot): Result<Unit> {
+        if (snapshot.id.isBlank()) return Result.failure(IllegalArgumentException("Mission must be saved before updating."))
+        val updates = mapOf(
+            "status" to snapshot.state.toFirestoreMissionStatus(),
+            "stepsSummary" to snapshot.steps.joinToString("\n") { "${it.id}|${it.title}|${it.state.name}|${it.error}".take(500) }.take(8000),
+            "progress" to snapshot.progressPercent.toLong(), "errorReport" to snapshot.error.take(4000)
+        )
+        val result = repository.updateMission(snapshot.id, updates)
+        if (result.isSuccess) _activeExecutionMission.value = snapshot
+        return result
+    }
+
+    suspend fun transitionExecutionMission(next: MissionLifecycleState, error: String = ""): Result<MissionSnapshot> {
+        val current = _activeExecutionMission.value ?: return Result.failure(IllegalStateException("No active execution mission."))
+        val updated = MissionStateMachine.transition(current, next, System.currentTimeMillis(), error)
+        return persistExecutionMission(updated).map { updated }
+    }
+
+    suspend fun updateExecutionMissionStep(stepId: String, next: MissionStepState, error: String = ""): Result<MissionSnapshot> {
+        val current = _activeExecutionMission.value ?: return Result.failure(IllegalStateException("No active execution mission."))
+        val updated = MissionStateMachine.updateStep(current, stepId, next, System.currentTimeMillis(), error)
+        return persistExecutionMission(updated).map { updated }
+    }
+
     fun stopGeneration() {
         generationJob?.cancel()
         generationJob = null
@@ -497,7 +648,7 @@ class AtlasViewModel(
             appendLine("# $title")
             appendLine()
             _activeMessages.value.forEach { m ->
-                appendLine("### ${m.role.uppercase()} (${m.agentUsed} • ${m.modelUsed})")
+                appendLine("### ${m.role.uppercase()} (${m.agentUsed} Ã¢ÂÂ¢ ${m.modelUsed})")
                 appendLine(m.content)
                 appendLine()
             }
@@ -531,7 +682,11 @@ class AtlasViewModel(
         content: String,
         category: MemoryCategory,
         tagsRaw: String,
-        importance: Int
+        importance: Int,
+        privacy: String = "SHARED",
+        projectId: String = "",
+        agentId: String = "",
+        expiresAtEpochMs: Long = 0L
     ): Boolean {
         if (vault.containsLikelySecret(content) || vault.containsLikelySecret(title)) {
             _statusBanner.value = "Blocked: secrets/API keys cannot be stored in Memory Universe. Use Guardian Vault."
@@ -546,7 +701,13 @@ class AtlasViewModel(
                     title = title,
                     content = content,
                     tags = tags,
-                    importance = importance.toLong().coerceIn(1L, 10L)
+                    importance = importance.toLong().coerceIn(1L, 10L),
+                    projectId = projectId.trim().take(128),
+                    agentId = agentId.trim().take(128),
+                    privacy = privacy,
+                    summary = content.trim().take(240),
+                    expiresAtEpochMs = expiresAtEpochMs.coerceAtLeast(0L),
+                    fingerprint = MemoryIntelligence.fingerprint(content)
                 )
             ).onSuccess {
                 _statusBanner.value = "Saved to Memory Universe."
@@ -555,6 +716,29 @@ class AtlasViewModel(
             }
         }
         return true
+    }
+
+    fun updateMemoryItem(memory: MemoryRecord): Boolean {
+        if (memory.id.isBlank() || vault.containsLikelySecret(memory.content) || vault.containsLikelySecret(memory.title)) {
+            _statusBanner.value = "Memory update blocked: invalid ID or secret-like content."
+            return false
+        }
+        viewModelScope.launch {
+            repository.updateMemory(memory).onSuccess {
+                _statusBanner.value = "Memory updated."
+            }.onFailure {
+                _statusBanner.value = "Memory update failed: ${it.localizedMessage}"
+            }
+        }
+        return true
+    }
+
+    fun pruneExpiredMemories() {
+        viewModelScope.launch {
+            repository.pruneExpiredMemories().onSuccess { removed ->
+                _statusBanner.value = if (removed > 0) "Removed $removed expired memories." else "No expired memories found."
+            }.onFailure { _statusBanner.value = "Memory cleanup failed: ${it.localizedMessage}" }
+        }
     }
 
     fun deleteMemory(id: String) {
@@ -579,7 +763,7 @@ class AtlasViewModel(
                 assigned = if (agArr != null) {
                     (0 until agArr.length()).map { agArr.optString(it) }.take(5)
                 } else listOf("QUEEN AI", "Planning Agent")
-                status = MissionStatus.ACTIVE.name
+                status = MissionStatus.QUEUED.name
             } else {
                 stepsText = "Planning error: ${planResult.exceptionOrNull()?.localizedMessage}"
                 assigned = listOf("QUEEN AI")
@@ -594,19 +778,21 @@ class AtlasViewModel(
                     status = status,
                     assignedAgents = assigned,
                     stepsSummary = stepsText,
-                    progress = if (status == MissionStatus.ACTIVE.name) 20L else 0L
+                    // Planning creates a queued mission; no task executor has run any step yet.
+                    progress = 0L
                 )
             )
-            _statusBanner.value = if (status == MissionStatus.ACTIVE.name) "Mission planned & active." else "Mission created with planning error."
+            _statusBanner.value = if (status == MissionStatus.QUEUED.name) {
+                "Mission planned and queued; execution has not started."
+            } else {
+                "Mission created with planning error."
+            }
         }
     }
 
     fun updateMissionStatus(id: String, newStatus: MissionStatus, progress: Long) {
         viewModelScope.launch {
-            val safeProgress = progress.coerceIn(0L, 100L)
-            repository.updateMission(id, mapOf("status" to newStatus.name, "progress" to safeProgress)).onSuccess {
-                AtlasNotifications.missionUpdated(context, id, "ATLAS mission updated", newStatus.name, safeProgress)
-            }
+            repository.updateMission(id, mapOf("status" to newStatus.name, "progress" to progress.coerceIn(0L, 100L)))
         }
     }
 
@@ -686,7 +872,7 @@ class AtlasViewModel(
                 if (apiKeyInput.isNotBlank()) {
                     vault.putSecret(GuardianVault.providerKeySlot(provId), apiKeyInput.trim())
                 }
-                repository.appendAuditLog("MODEL", "INFO", "Provider Updated", "$name ($modelId) — key stored in local Keystore vault.", status)
+                repository.appendAuditLog("MODEL", "INFO", "Provider Updated", "$name ($modelId) Ã¢ÂÂ key stored in local Keystore vault.", status)
                 _statusBanner.value = "Provider saved (credentials stored locally in Guardian Vault)."
             }.onFailure {
                 _statusBanner.value = "Provider save failed: ${it.localizedMessage}"
@@ -1036,7 +1222,7 @@ class AtlasViewModel(
             HealthCheckItem("Network Connectivity", if (hasNet) IntegrationStatus.OPERATIONAL else IntegrationStatus.FAILED, if (hasNet) "Internet capability active" else "Offline / No active network"),
             HealthCheckItem("Firebase Auth", if (Firebase.auth.currentUser != null) IntegrationStatus.OPERATIONAL else IntegrationStatus.FAILED, Firebase.auth.currentUser?.email ?: "Unauthenticated"),
             HealthCheckItem("Cloud Firestore", IntegrationStatus.OPERATIONAL, "Named DB synced for $userId"),
-            HealthCheckItem("Firebase AI Logic", if (hasNet) IntegrationStatus.OPERATIONAL else IntegrationStatus.DEGRADED, "Primary: gemini-4-hydrogen • Fallback: gemini-3.5-flash-lite"),
+            HealthCheckItem("Firebase AI Logic", if (hasNet) IntegrationStatus.OPERATIONAL else IntegrationStatus.DEGRADED, "Primary: gemini-4-hydrogen Ã¢ÂÂ¢ Fallback: gemini-3.5-flash-lite"),
             HealthCheckItem("Guardian Keystore Vault", if (keystoreOk) IntegrationStatus.OPERATIONAL else IntegrationStatus.DEGRADED, if (keystoreOk) "AndroidKeyStore AES-256-GCM active" else "Ephemeral session key fallback"),
             HealthCheckItem("Voice Recognition", if (speechOk) IntegrationStatus.CONFIGURED else IntegrationStatus.NOT_CONFIGURED, if (speechOk) "Requires RECORD_AUDIO on capture" else "Unavailable on this device"),
             HealthCheckItem("GitHub Integration", ghStatus, if (ghStatus == IntegrationStatus.CONNECTED) "@${_gitHubState.value.account?.login}" else "Configure PAT in GitHub screen"),

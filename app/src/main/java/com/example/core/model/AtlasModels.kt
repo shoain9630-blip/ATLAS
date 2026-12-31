@@ -140,6 +140,12 @@ data class MemoryRecord(
     val importance: Long = 5L,
     val sourceChatId: String = "",
     val relationLinks: List<String> = emptyList(),
+    val projectId: String = "",
+    val agentId: String = "",
+    val privacy: String = "SHARED",
+    val summary: String = "",
+    val expiresAtEpochMs: Long = 0L,
+    val fingerprint: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

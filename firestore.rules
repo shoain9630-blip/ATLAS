@@ -93,6 +93,13 @@ service cloud.firestore {
              data.importance is int && data.importance >= 1 && data.importance <= 10 &&
              isOptionalString(data, 'sourceChatId', 128) &&
              isBoundedStringList(data.relationLinks, 10) &&
+             isOptionalString(data, 'projectId', 128) &&
+             isOptionalString(data, 'agentId', 128) &&
+             (!('privacy' in data) || data.privacy in ['SHARED', 'PRIVATE', 'AGENT_ONLY']) &&
+             (!('privacy' in data) || data.privacy != 'AGENT_ONLY' || (data.agentId is string && data.agentId.size() > 0)) &&
+             isOptionalString(data, 'summary', 500) &&
+             (!('expiresAtEpochMs' in data) || (data.expiresAtEpochMs is int && data.expiresAtEpochMs >= 0)) &&
+             isOptionalString(data, 'fingerprint', 64) &&
              isValidPastOrNowTimestamp(data.createdAt) &&
              isValidPastOrNowTimestamp(data.updatedAt);
     }
@@ -244,13 +251,13 @@ service cloud.firestore {
         allow list: if isOwner(userId);
         allow create: if isOwner(userId) && isValidId(memoryId) &&
                          incoming().keys().hasAll(['userId', 'category', 'title', 'content', 'tags', 'importance', 'relationLinks', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'category', 'title', 'content', 'tags', 'importance', 'sourceChatId', 'relationLinks', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'category', 'title', 'content', 'tags', 'importance', 'sourceChatId', 'relationLinks', 'projectId', 'agentId', 'privacy', 'summary', 'expiresAtEpochMs', 'fingerprint', 'createdAt', 'updatedAt']) &&
                          isValidMemoryRecord(incoming(), userId);
         allow update: if isOwner(userId) && isValidId(memoryId) &&
                          isValidMemoryRecord(incoming(), userId) &&
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['category', 'title', 'content', 'tags', 'importance', 'sourceChatId', 'relationLinks', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['category', 'title', 'content', 'tags', 'importance', 'sourceChatId', 'relationLinks', 'projectId', 'agentId', 'privacy', 'summary', 'expiresAtEpochMs', 'fingerprint', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(memoryId);
       }
 

@@ -210,20 +210,13 @@ class QueenOrchestrator {
         )
     }
 
-    fun selectRelevantMemories(prompt: String, memories: List<MemoryRecord>, limit: Int = 5): List<MemoryRecord> {
-        if (memories.isEmpty()) return emptyList()
-        val terms = prompt.lowercase().split(Regex("[^a-z0-9]+")).filter { it.length >= 3 }.toSet()
-        return memories
-            .map { mem ->
-                val haystack = "${mem.title} ${mem.content} ${mem.tags.joinToString(" ")}".lowercase()
-                val matches = terms.count { it in haystack }
-                val score = matches * 4 + mem.importance.toInt()
-                mem to score
-            }
-            .sortedByDescending { it.second }
-            .take(limit)
-            .map { it.first }
-    }
+    fun selectRelevantMemories(
+        prompt: String,
+        memories: List<MemoryRecord>,
+        limit: Int = 5,
+        agentId: String = "",
+        projectId: String = ""
+    ): List<MemoryRecord> = MemoryIntelligence.retrieve(prompt, memories, limit, agentId, projectId)
 
     private fun buildSystemPrompt(
         route: QueenRouteDecision,
@@ -256,7 +249,7 @@ class QueenOrchestrator {
     ): QueenOrchestrationResult {
         val startMs = System.currentTimeMillis()
         val route = classifyAndRoute(userPrompt, manualModelOverride, manualAgentOverride, availableAgents)
-        val relevantMemories = selectRelevantMemories(userPrompt, memories)
+        val relevantMemories = selectRelevantMemories(userPrompt, memories, agentId = route.selectedAgent?.id.orEmpty())
         val sysPrompt = buildSystemPrompt(route, relevantMemories)
 
         val primaryModelName = route.selectedModel

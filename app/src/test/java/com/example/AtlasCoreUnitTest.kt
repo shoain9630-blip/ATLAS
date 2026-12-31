@@ -3,6 +3,7 @@ package com.example
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.core.ai.QueenOrchestrator
+import com.example.core.ai.MemoryIntelligence
 import com.example.core.model.DefaultCatalog
 import com.example.core.model.MemoryRecord
 import com.example.core.security.GuardianVault
@@ -53,6 +54,46 @@ class AtlasCoreUnitTest {
         )
         val top = queen.selectRelevantMemories("Update cyan palette theme", memories, limit = 1)
         assertEquals("2", top.first().id)
+    }
+
+    @Test
+    fun memoryIntelligence_extractsOnlyExplicitRememberRequests() {
+        assertNull(MemoryIntelligence.extractCandidate("The app should use a cyan theme."))
+        val candidate = MemoryIntelligence.extractCandidate("Please remember that I prefer the ATLAS dark cyan interface.")
+        assertNotNull(candidate)
+        assertEquals("PREFERENCE", candidate!!.category)
+        assertEquals(64, candidate.fingerprint.length)
+    }
+
+    @Test
+    fun memoryIntelligence_detectsNearDuplicates() {
+        val candidate = MemoryIntelligence.extractCandidate("Remember that ATLAS uses a dark cyan interface.")!!
+        val existing = MemoryRecord(id = "m1", title = "ATLAS theme", content = "ATLAS uses a dark cyan interface", fingerprint = candidate.fingerprint)
+        assertEquals("m1", MemoryIntelligence.findDuplicate(candidate, listOf(existing))?.id)
+        val similar = MemoryRecord(id = "m2", title = "ATLAS theme", content = "ATLAS uses a dark cyan interface", fingerprint = "different")
+        assertEquals("m2", MemoryIntelligence.findDuplicate(candidate, listOf(similar))?.id)
+    }
+
+    @Test
+    fun memoryIntelligence_enforcesPrivacyAgentAndExpiry() {
+        val shared = MemoryRecord(id = "shared", title = "ATLAS theme", content = "cyan interface")
+        val privateMemory = MemoryRecord(id = "private", title = "ATLAS theme", content = "cyan interface", privacy = "PRIVATE")
+        val agentMemory = MemoryRecord(id = "agent", title = "ATLAS theme", content = "cyan interface", privacy = "AGENT_ONLY", agentId = "coder")
+        val expired = MemoryRecord(id = "expired", title = "ATLAS theme", content = "cyan interface", expiresAtEpochMs = 10L)
+        val all = listOf(shared, privateMemory, agentMemory, expired)
+        val withoutAgent = MemoryIntelligence.retrieve("ATLAS cyan interface", all, nowEpochMs = 20L)
+        assertEquals(listOf("shared"), withoutAgent.map { it.id })
+        val withAgent = MemoryIntelligence.retrieve("ATLAS cyan interface", all, agentId = "coder", nowEpochMs = 20L)
+        assertEquals(setOf("shared", "agent"), withAgent.map { it.id }.toSet())
+    }
+
+    @Test
+    fun memoryIntelligence_scopesProjectMemoriesButKeepsGlobalKnowledge() {
+        val global = MemoryRecord(id = "global", title = "ATLAS", content = "global cyan design")
+        val projectA = MemoryRecord(id = "a", title = "ATLAS", content = "cyan design", projectId = "project-a")
+        val projectB = MemoryRecord(id = "b", title = "ATLAS", content = "cyan design", projectId = "project-b")
+        val found = MemoryIntelligence.retrieve("ATLAS cyan design", listOf(global, projectA, projectB), projectId = "project-a")
+        assertEquals(setOf("global", "a"), found.map { it.id }.toSet())
     }
 
     @Test

@@ -45,53 +45,43 @@ fun MemoryUniverseScreen(viewModel: AtlasViewModel) {
     val context = LocalContext.current
     val memories by viewModel.memories.collectAsStateWithLifecycle()
     var query by remember { mutableStateOf("") }
-    var showAdd by remember { mutableStateOf(false) }
+    var showEditor by remember { mutableStateOf(false) }
+    var editingMemory by remember { mutableStateOf<MemoryRecord?>(null) }
 
     val filtered = remember(memories, query) {
         memories.filter {
-            query.isBlank() ||
-                it.title.contains(query, ignoreCase = true) ||
+            query.isBlank() || it.title.contains(query, ignoreCase = true) ||
                 it.content.contains(query, ignoreCase = true) ||
-                it.tags.any { t -> t.contains(query, ignoreCase = true) }
+                it.tags.any { t -> t.contains(query, ignoreCase = true) } ||
+                it.projectId.contains(query, ignoreCase = true)
         }
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            placeholder = { Text("Search Memory Universe & tags...") },
+            value = query, onValueChange = { query = it },
+            placeholder = { Text("Search Memory Universe, projects & tags...") },
             leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
+            singleLine = true, shape = RoundedCornerShape(14.dp),
             modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            Button(onClick = { showAdd = true }, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("add_memory_button")) {
+            Button(onClick = { editingMemory = null; showEditor = true }, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("add_memory_button")) {
                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Add Memory")
+                Spacer(Modifier.width(6.dp)); Text("Add Memory")
             }
-            OutlinedButton(
-                onClick = {
-                    val export = memories.joinToString("\n\n") { "[${it.category}] ${it.title} (Importance ${it.importance}/10)\n${it.content}" }
-                    context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, export.ifBlank { "No memories recorded." })
-                    }, "Export Memory Universe"))
-                },
-                modifier = Modifier.heightIn(min = 48.dp)
-            ) {
-                Text("Export")
-            }
+            OutlinedButton(onClick = { viewModel.pruneExpiredMemories() }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Clean Expired") }
+            OutlinedButton(onClick = {
+                val export = memories.joinToString("\n\n") { "[${it.category}/${it.privacy}] ${it.title}\n${it.content}" }
+                context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"; putExtra(Intent.EXTRA_TEXT, export.ifBlank { "No memories recorded." })
+                }, "Export Memory Universe"))
+            }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Export") }
         }
         Spacer(Modifier.height(10.dp))
         if (filtered.isEmpty()) {
-            EmptyStatePanel(
-                icon = Icons.Outlined.Psychology,
-                title = "Memory Universe empty",
-                subtitle = "Durable project context, preferences, and knowledge live here. API keys and passwords are blocked automatically."
-            )
+            EmptyStatePanel(icon = Icons.Outlined.Psychology, title = "Memory Universe empty",
+                subtitle = "Personal, shared and project knowledge lives here. Secrets and API keys are blocked automatically.")
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
                 items(filtered, key = { it.id }) { mem ->
@@ -99,59 +89,89 @@ fun MemoryUniverseScreen(viewModel: AtlasViewModel) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(mem.title, style = MaterialTheme.typography.titleMedium)
-                                Text("${mem.category} • Importance ${mem.importance}/10", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                Text("${mem.category} • ${mem.privacy} • Importance ${mem.importance}/10",
+                                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            }
+                            IconButton(onClick = { editingMemory = mem; showEditor = true }) {
+                                Icon(Icons.Outlined.Edit, contentDescription = "Edit memory")
                             }
                             IconButton(onClick = { viewModel.deleteMemory(mem.id) }) {
                                 Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete memory", tint = MaterialTheme.colorScheme.error)
                             }
                         }
-                        Spacer(Modifier.height(4.dp))
                         Text(mem.content, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (mem.tags.isNotEmpty()) {
-                            Spacer(Modifier.height(6.dp))
-                            Text(mem.tags.joinToString("  ") { "#$it" }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        if (mem.projectId.isNotBlank() || mem.agentId.isNotBlank()) {
+                            Text("Project: ${mem.projectId.ifBlank { "Global" }} • Agent: ${mem.agentId.ifBlank { "All" }}",
+                                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
                         }
+                        if (mem.tags.isNotEmpty()) Text(mem.tags.joinToString("  ") { "#$it" },
+                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
         }
     }
 
-    if (showAdd) {
-        var title by remember { mutableStateOf("") }
-        var content by remember { mutableStateOf("") }
-        var tags by remember { mutableStateOf("") }
-        var cat by remember { mutableStateOf(MemoryCategory.LONG_TERM) }
-        var importance by remember { mutableIntStateOf(7) }
+    if (showEditor) {
+        val original = editingMemory
+        var title by remember(original) { mutableStateOf(original?.title.orEmpty()) }
+        var content by remember(original) { mutableStateOf(original?.content.orEmpty()) }
+        var tags by remember(original) { mutableStateOf(original?.tags?.joinToString(", ").orEmpty()) }
+        var cat by remember(original) { mutableStateOf(runCatching { MemoryCategory.valueOf(original?.category ?: MemoryCategory.LONG_TERM.name) }.getOrDefault(MemoryCategory.LONG_TERM)) }
+        var importance by remember(original) { mutableIntStateOf(original?.importance?.toInt() ?: 7) }
+        var privacy by remember(original) { mutableStateOf(original?.privacy ?: "SHARED") }
+        var projectId by remember(original) { mutableStateOf(original?.projectId.orEmpty()) }
+        var agentId by remember(original) { mutableStateOf(original?.agentId.orEmpty()) }
+        var temporary by remember(original) { mutableStateOf((original?.expiresAtEpochMs ?: 0L) > 0L) }
 
         AlertDialog(
-            onDismissRequest = { showAdd = false },
-            title = { Text("Store Persistent Memory") },
+            onDismissRequest = { showEditor = false; editingMemory = null },
+            title = { Text(if (original == null) "Store Persistent Memory" else "Edit Memory") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
                     OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title") }, singleLine = true)
                     OutlinedTextField(value = content, onValueChange = { content = it }, label = { Text("Content (no secrets/keys)") }, minLines = 3)
                     OutlinedTextField(value = tags, onValueChange = { tags = it }, label = { Text("Tags (comma separated)") }, singleLine = true)
+                    Text("Memory category", style = MaterialTheme.typography.labelMedium)
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        MemoryCategory.entries.forEach { option ->
-                            FilterChip(selected = cat == option, onClick = { cat = option }, label = { Text(option.label) })
+                        MemoryCategory.entries.forEach { option -> FilterChip(selected = cat == option, onClick = { cat = option }, label = { Text(option.label) }) }
+                    }
+                    Text("Privacy", style = MaterialTheme.typography.labelMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("SHARED", "PRIVATE", "AGENT_ONLY").forEach { option ->
+                            FilterChip(selected = privacy == option, onClick = { privacy = option }, label = { Text(option.replace('_', ' ')) })
                         }
+                    }
+                    OutlinedTextField(value = projectId, onValueChange = { projectId = it }, label = { Text("Project ID (blank = global)") }, singleLine = true)
+                    if (privacy == "AGENT_ONLY") OutlinedTextField(value = agentId, onValueChange = { agentId = it }, label = { Text("Agent ID (required)") }, singleLine = true)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = temporary, onCheckedChange = { temporary = it })
+                        Text("Expire automatically after 7 days")
                     }
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    if (title.isNotBlank() && content.isNotBlank()) {
-                        val saved = viewModel.saveMemoryItem(title, content, cat, tags, importance)
-                        if (saved) showAdd = false
+                    if (title.isNotBlank() && content.isNotBlank() && (privacy != "AGENT_ONLY" || agentId.isNotBlank())) {
+                        val expiry = if (temporary) System.currentTimeMillis() + 7L * 24 * 60 * 60 * 1000 else 0L
+                        if (original == null) {
+                            val saved = viewModel.saveMemoryItem(title, content, cat, tags, importance, privacy, projectId, agentId, expiry)
+                            if (saved) showEditor = false
+                        } else {
+                            val updated = original.copy(title = title, content = content, category = cat.name,
+                                tags = tags.split(",").map { it.trim() }.filter { it.isNotBlank() }.take(10),
+                                importance = importance.toLong().coerceIn(1L, 10L), privacy = privacy,
+                                projectId = projectId.trim(), agentId = agentId.trim(), expiresAtEpochMs = expiry,
+                                summary = content.take(240), fingerprint = com.example.core.ai.MemoryIntelligence.fingerprint(content))
+                            if (viewModel.updateMemoryItem(updated)) { showEditor = false; editingMemory = null }
+                        }
                     }
-                }) { Text("Save") }
+                }) { Text(if (original == null) "Save" else "Update") }
             },
-            dismissButton = { TextButton(onClick = { showAdd = false }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { showEditor = false; editingMemory = null }) { Text("Cancel") } }
         )
     }
 }
-
 @Composable
 fun ProjectsFilesScreen(viewModel: AtlasViewModel, showFilesTabFirst: Boolean) {
     BackHandler { viewModel.navigateTo(AtlasDestination.HOME) }

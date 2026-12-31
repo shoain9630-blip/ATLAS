@@ -14,9 +14,9 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.core.ai.ExternalProviderAdapter
 import com.example.core.ai.MediaStudioAiEngine
-import com.example.core.ai.ModelCenterRuntime
-import com.example.core.ai.QueenOrchestrationResult
 import com.example.core.ai.QueenOrchestrator
+import com.example.core.ai.QueenOrchestrationResult
+import com.example.core.ai.ModelCenterRuntime
 import com.example.core.ai.VoiceController
 import com.example.core.data.AtlasFirestoreRepository
 import com.example.core.data.WorkspacePrefsRepository
@@ -431,7 +431,7 @@ class AtlasViewModel(
 
                 _lastTrace.value = result.trace
                 val planText = buildString {
-                    appendLine("Intent: ${result.trace.intent} Ã¢ÂÂ¢ Complexity: ${result.trace.complexity}")
+                    appendLine("Intent: ${result.trace.intent} â¢ Complexity: ${result.trace.complexity}")
                     appendLine("Latency: ${result.trace.latencyMs}ms")
                     if (result.trace.fallbackUsed) appendLine("Fallback: ${result.trace.fallbackReason}")
                     result.trace.planSteps.forEachIndexed { idx, s -> appendLine("${idx + 1}. $s") }
@@ -618,7 +618,7 @@ class AtlasViewModel(
             appendLine("# $title")
             appendLine()
             _activeMessages.value.forEach { m ->
-                appendLine("### ${m.role.uppercase()} (${m.agentUsed} Ã¢ÂÂ¢ ${m.modelUsed})")
+                appendLine("### ${m.role.uppercase()} (${m.agentUsed} â¢ ${m.modelUsed})")
                 appendLine(m.content)
                 appendLine()
             }
@@ -809,7 +809,7 @@ class AtlasViewModel(
                 if (apiKeyInput.isNotBlank()) {
                     vault.putSecret(GuardianVault.providerKeySlot(provId), apiKeyInput.trim())
                 }
-                repository.appendAuditLog("MODEL", "INFO", "Provider Updated", "$name ($modelId) Ã¢ÂÂ key stored in local Keystore vault.", status)
+                repository.appendAuditLog("MODEL", "INFO", "Provider Updated", "$name ($modelId) â key stored in local Keystore vault.", status)
                 _statusBanner.value = "Provider saved (credentials stored locally in Guardian Vault)."
             }.onFailure {
                 _statusBanner.value = "Provider save failed: ${it.localizedMessage}"
@@ -857,6 +857,50 @@ class AtlasViewModel(
                 outcome.status.name
             )
             _statusBanner.value = outcome.detail
+        }
+    }
+
+    fun setProviderRoutingRole(providerId: String, role: String) {
+        if (role != "PRIMARY" && role != "FALLBACK") return
+        viewModelScope.launch {
+            providers.value.forEach { provider ->
+                val isTarget = provider.id == providerId
+                val updates = mapOf(
+                    "defaultProvider" to (isTarget && role == "PRIMARY"),
+                    "fallbackProvider" to (isTarget && role == "FALLBACK")
+                )
+                if (isTarget || (role == "PRIMARY" && provider.defaultProvider) || (role == "FALLBACK" && provider.fallbackProvider)) {
+                    repository.updateProvider(provider.id, updates)
+                }
+            }
+            _statusBanner.value = if (role == "PRIMARY") "Primary model route updated." else "Fallback model route updated."
+        }
+    }
+
+    fun benchmarkProvider(provider: ProviderConfig) {
+        viewModelScope.launch {
+            _statusBanner.value = "Running 3 real inference samples on ${provider.name}..."
+            val samples = mutableListOf<Long>()
+            var failure: String? = null
+            repeat(3) { index ->
+                val result = modelCenterRuntime.generate(
+                    prompt = "Reply with exactly: ATLAS_BENCHMARK_${index + 1}",
+                    candidates = listOf(provider),
+                    apiKeyFor = { id -> vault.getSecret(GuardianVault.providerKeySlot(id)) }
+                )
+                result.onSuccess { samples += it.trace.latencyMs }
+                    .onFailure { failure = it.localizedMessage ?: "Inference failed." }
+                if (failure != null) return@repeat
+            }
+            if (samples.isEmpty()) {
+                repository.updateProvider(provider.id, mapOf("status" to IntegrationStatus.FAILED.name, "lastError" to failure.orEmpty()))
+                _statusBanner.value = "Benchmark failed: ${failure.orEmpty()}"
+            } else {
+                val average = samples.average().toLong()
+                repository.updateProvider(provider.id, mapOf("status" to IntegrationStatus.OPERATIONAL.name, "lastLatencyMs" to average, "lastError" to ""))
+                repository.appendAuditLog("MODEL", "INFO", "Model Benchmark: ${provider.name}", "${samples.size}/3 inference samples succeeded; average ${average}ms; samples=${samples.joinToString()}ms", IntegrationStatus.OPERATIONAL.name)
+                _statusBanner.value = "${provider.name}: ${samples.size}/3 samples, average ${average}ms."
+            }
         }
     }
 
@@ -1159,7 +1203,7 @@ class AtlasViewModel(
             HealthCheckItem("Network Connectivity", if (hasNet) IntegrationStatus.OPERATIONAL else IntegrationStatus.FAILED, if (hasNet) "Internet capability active" else "Offline / No active network"),
             HealthCheckItem("Firebase Auth", if (Firebase.auth.currentUser != null) IntegrationStatus.OPERATIONAL else IntegrationStatus.FAILED, Firebase.auth.currentUser?.email ?: "Unauthenticated"),
             HealthCheckItem("Cloud Firestore", IntegrationStatus.OPERATIONAL, "Named DB synced for $userId"),
-            HealthCheckItem("Firebase AI Logic", if (hasNet) IntegrationStatus.OPERATIONAL else IntegrationStatus.DEGRADED, "Primary: gemini-4-hydrogen Ã¢ÂÂ¢ Fallback: gemini-3.5-flash-lite"),
+            HealthCheckItem("Firebase AI Logic", if (hasNet) IntegrationStatus.OPERATIONAL else IntegrationStatus.DEGRADED, "Primary: gemini-4-hydrogen â¢ Fallback: gemini-3.5-flash-lite"),
             HealthCheckItem("Guardian Keystore Vault", if (keystoreOk) IntegrationStatus.OPERATIONAL else IntegrationStatus.DEGRADED, if (keystoreOk) "AndroidKeyStore AES-256-GCM active" else "Ephemeral session key fallback"),
             HealthCheckItem("Voice Recognition", if (speechOk) IntegrationStatus.CONFIGURED else IntegrationStatus.NOT_CONFIGURED, if (speechOk) "Requires RECORD_AUDIO on capture" else "Unavailable on this device"),
             HealthCheckItem("GitHub Integration", ghStatus, if (ghStatus == IntegrationStatus.CONNECTED) "@${_gitHubState.value.account?.login}" else "Configure PAT in GitHub screen"),

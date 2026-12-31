@@ -107,6 +107,7 @@ fun GitHubIntegrationScreen(viewModel: AtlasViewModel) {
                     }
                 }
             }
+            GitHubDeveloperPanel(viewModel)
         }
     }
 

@@ -97,22 +97,18 @@ class ToolExecutionEngine(
         val tool = registry.find(toolId)
             ?: return ToolExecutionOutcome(toolId, ToolExecutionStatus.NOT_FOUND, error = "Tool is not registered.")
 
-        return when (authorization.authorize(tool.descriptor, context)) {
-            AuthorizationDecision.DENY ->
-                ToolExecutionOutcome(toolId, ToolExecutionStatus.DENIED, error = "Permission denied.")
-            AuthorizationDecision.REQUIRE_APPROVAL -> {
-                if (!approvalGranted) {
-                    ToolExecutionOutcome(
-                        toolId,
-                        ToolExecutionStatus.APPROVAL_REQUIRED,
-                        error = "User approval is required before this tool can run."
-                    )
-                } else {
-                    runTool(tool, context)
-                }
-            }
-            AuthorizationDecision.ALLOW -> runTool(tool, context)
+        val decision = authorization.authorize(tool.descriptor, context)
+        if (decision == AuthorizationDecision.DENY) {
+            return ToolExecutionOutcome(toolId, ToolExecutionStatus.DENIED, error = "Permission denied.")
         }
+        if ((tool.descriptor.requiresApproval || decision == AuthorizationDecision.REQUIRE_APPROVAL) && !approvalGranted) {
+            return ToolExecutionOutcome(
+                toolId,
+                ToolExecutionStatus.APPROVAL_REQUIRED,
+                error = "User approval is required before this tool can run."
+            )
+        }
+        return runTool(tool, context)
     }
 
     private suspend fun runTool(tool: AtlasTool, context: ToolExecutionContext): ToolExecutionOutcome {

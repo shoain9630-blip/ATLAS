@@ -1,6 +1,7 @@
 package com.example.core.tools
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -128,4 +129,59 @@ suspend fun GitHubDeveloperService.updateIssue(
     return call(ghRequest("${ghRoot(owner, repo)}/issues/$issueNumber", token).patch(payload.toString().toRequestBody(githubJsonType))).mapCatching { bodyText ->
         JSONObject(bodyText).let { GitHubIssueInfo(it.optInt("number"), it.optString("title"), it.optString("state"), it.optString("html_url")) }
     }
+}
+
+/** Retries a non-fast-forward ref update after re-reading the branch head; never force-pushes. */
+suspend fun GitHubDeveloperService.commitFilesWithRetry(
+    token: String, owner: String, repo: String, branch: String, message: String, files: Map<String, String>, maxAttempts: Int = 2
+): Result<String> {
+    require(token.isNotBlank()) { "GitHub is not connected." }
+    require(message.isNotBlank() && files.isNotEmpty()) { "A commit message and at least one file are required." }
+    require(files.keys.all { it.isNotBlank() && !it.startsWith("/") && !it.split('/').contains("..") }) {
+        "File paths must stay inside the repository."
+    }
+    var lastError: Throwable? = null
+    repeat(maxAttempts.coerceIn(1, 3)) { attempt ->
+        try {
+            val root = ghRoot(owner, repo)
+            val refBody = call(ghRequest("$root/git/ref/heads/${ghSegment(branch)}", token).get()).getOrThrow()
+            val headSha = JSONObject(refBody).getJSONObject("object").getString("sha")
+            val commitBody = call(ghRequest("$root/git/commits/$headSha", token).get()).getOrThrow()
+            val baseTree = JSONObject(commitBody).getJSONObject("tree").getString("sha")
+            val tree = JSONArray()
+            files.forEach { (path, content) ->
+                val blob = JSONObject().put("content", android.util.Base64.encodeToString(content.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP))
+                    .put("encoding", "base64")
+                val blobBody = call(ghRequest("$root/git/blobs", token).post(blob.toString().toRequestBody(githubJsonType))).getOrThrow()
+                tree.put(JSONObject().put("path", path).put("mode", "100644").put("type", "blob").put("sha", JSONObject(blobBody).getString("sha")))
+            }
+            val treeBody = call(ghRequest("$root/git/trees", token).post(
+                JSONObject().put("base_tree", baseTree).put("tree", tree).toString().toRequestBody(githubJsonType)
+            )).getOrThrow()
+            val treeSha = JSONObject(treeBody).getString("sha")
+            val newCommitBody = call(ghRequest("$root/git/commits", token).post(
+                JSONObject().put("message", message).put("tree", treeSha).put("parents", JSONArray().put(headSha))
+                    .toString().toRequestBody(githubJsonType)
+            )).getOrThrow()
+            val newCommitSha = JSONObject(newCommitBody).getString("sha")
+            val update = call(ghRequest("$root/git/refs/heads/${ghSegment(branch)}", token).patch(
+                JSONObject().put("sha", newCommitSha).put("force", false).toString().toRequestBody(githubJsonType)
+            ))
+            if (update.isSuccess) return Result.success(newCommitSha)
+            lastError = update.exceptionOrNull()
+            val detail = lastError?.message.orEmpty()
+            if (attempt + 1 >= maxAttempts.coerceIn(1, 3) || !(detail.contains("HTTP 409") || detail.contains("HTTP 422"))) {
+                return Result.failure(lastError ?: IllegalStateException("GitHub branch update failed."))
+            }
+            delay(250L * (attempt + 1))
+        } catch (error: Exception) {
+            lastError = error
+            val detail = error.message.orEmpty()
+            if (attempt + 1 >= maxAttempts.coerceIn(1, 3) || !(detail.contains("HTTP 409") || detail.contains("HTTP 422"))) {
+                return Result.failure(error)
+            }
+            delay(250L * (attempt + 1))
+        }
+    }
+    return Result.failure(lastError ?: IllegalStateException("GitHub commit could not be completed."))
 }

@@ -33,4 +33,11 @@ class ModelCenterRuntimeTest {
         val other = provider("other").copy(modelId = "different-model")
         assertEquals(listOf("target"), ModelCenterRuntime.orderedProviders(listOf(other, provider("target")), "open-weight-model").map { it.id })
     }
+
+    @Test fun capabilityMatchWinsWithinSameRoutingPriority() {
+        val fastGeneral = provider("general", latency = 5L).copy(capability = "General")
+        val slowerCode = provider("code", latency = 50L).copy(capability = "Coding & Reasoning")
+        val ordered = ModelCenterRuntime.orderedProviders(listOf(fastGeneral, slowerCode), taskHint = "Debug Kotlin code")
+        assertEquals(listOf("code", "general"), ordered.map { it.id })
+    }
 }

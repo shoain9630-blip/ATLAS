@@ -447,7 +447,8 @@ class AtlasViewModel(
 
                 val externalCandidates = ModelCenterRuntime.orderedProviders(
                     providers.value,
-                    _selectedModelOverride.value
+                    _selectedModelOverride.value,
+                    prompt
                 )
                 val networkAvailable = runCatching {
                     val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
@@ -480,7 +481,23 @@ class AtlasViewModel(
                         prompt = localPrompt,
                         candidates = externalCandidates,
                         apiKeyFor = { providerId -> vault.getSecret(GuardianVault.providerKeySlot(providerId)) },
-                        onAttempt = { providerName -> _streamingStatus.value = "Trying $providerName..." }
+                        onAttempt = { providerName -> _streamingStatus.value = "Trying $providerName..." },
+                        onFailure = { providerId, detail, latency ->
+                            val attempted = externalCandidates.firstOrNull { it.id == providerId }
+                            val total = (attempted?.totalRequests ?: 0L) + 1L
+                            val successes = attempted?.successfulRequests ?: 0L
+                            val uptime = if (total > 0L) successes.toDouble() * 100.0 / total else 0.0
+                            val status = if (detail.contains("HTTP 401") || detail.contains("HTTP 403")) IntegrationStatus.FAILED.name else IntegrationStatus.DEGRADED.name
+                            viewModelScope.launch {
+                                repository.updateProvider(providerId, mapOf(
+                                    "status" to status, "lastLatencyMs" to latency, "lastError" to detail,
+                                    "totalRequests" to total, "successfulRequests" to successes,
+                                    "consecutiveFailures" to ((attempted?.consecutiveFailures ?: 0L) + 1L),
+                                    "lastCheckedAtMillis" to System.currentTimeMillis(), "uptimePercent" to uptime
+                                ))
+                                repository.appendAuditLog("MODEL", "WARNING", "Provider degraded: ${attempted?.name ?: providerId}", detail, status)
+                            }
+                        }
                     ).getOrElse { error ->
                         _statusBanner.value = "Configured providers unavailable: ${error.localizedMessage ?: "request failed"}"
                         null
@@ -502,12 +519,25 @@ class AtlasViewModel(
                         planSteps = emptyList(), verificationStatus = "RESPONSE_RECEIVED_UNVERIFIED", latencyMs = local.latencyMs
                     ))
                 } else if (modelCenterResult != null) {
+                    val successfulProvider = externalCandidates.firstOrNull { it.id == modelCenterResult.providerId }
+                    val totalRequests = (successfulProvider?.totalRequests ?: 0L) + 1L
+                    val successfulRequests = (successfulProvider?.successfulRequests ?: 0L) + 1L
+                    val previousAverage = successfulProvider?.averageLatencyMs ?: 0L
+                    val averageLatency = if (successfulRequests == 1L) modelCenterResult.trace.latencyMs
+                        else ((previousAverage * (successfulRequests - 1L) + modelCenterResult.trace.latencyMs) / successfulRequests)
                     repository.updateProvider(
                         modelCenterResult.providerId,
                         mapOf(
                             "status" to IntegrationStatus.OPERATIONAL.name,
                             "lastLatencyMs" to modelCenterResult.trace.latencyMs,
-                            "lastError" to ""
+                            "lastError" to "",
+                            "totalRequests" to totalRequests,
+                            "successfulRequests" to successfulRequests,
+                            "consecutiveFailures" to 0L,
+                            "lastSuccessAtMillis" to System.currentTimeMillis(),
+                            "lastCheckedAtMillis" to System.currentTimeMillis(),
+                            "averageLatencyMs" to averageLatency,
+                            "uptimePercent" to (successfulRequests.toDouble() * 100.0 / totalRequests)
                         )
                     )
                     _streamingText.value = modelCenterResult.text
@@ -1238,9 +1268,9 @@ class AtlasViewModel(
             val apiKey = vault.getSecret(GuardianVault.providerKeySlot(provider.id))
             _statusBanner.value = if (runInference) "Testing inference on ${provider.name}..." else "Testing connectivity..."
             val outcome = if (runInference) {
-                providerAdapter.testInference(provider.baseUrl, provider.modelId, apiKey)
+                providerAdapter.testInference(provider.baseUrl, provider.modelId, apiKey, providerType = provider.providerType)
             } else {
-                providerAdapter.testConnectivity(provider.baseUrl, apiKey)
+                providerAdapter.testConnectivity(provider.baseUrl, apiKey, provider.providerType)
             }
             repository.updateProvider(
                 provider.id,
@@ -1258,6 +1288,37 @@ class AtlasViewModel(
                 outcome.status.name
             )
             _statusBanner.value = outcome.detail
+        }
+    }
+
+    /** Runs real endpoint probes and persists uptime/latency counters for every configured remote provider. */
+    fun refreshProviderHealth() {
+        viewModelScope.launch {
+            val targets = providers.value.filter { it.enabled && it.providerType != ProviderType.FIREBASE_AI.name }
+            for (provider in targets) {
+                val apiKey = vault.getSecret(GuardianVault.providerKeySlot(provider.id))
+                val outcome = providerAdapter.testConnectivity(provider.baseUrl, apiKey, provider.providerType)
+                val isSuccess = outcome.status == IntegrationStatus.CONNECTED || outcome.status == IntegrationStatus.OPERATIONAL
+                val total = provider.totalRequests + 1L
+                val successes = provider.successfulRequests + if (isSuccess) 1L else 0L
+                val average = if (isSuccess) {
+                    if (provider.successfulRequests == 0L) outcome.latencyMs
+                    else ((provider.averageLatencyMs * provider.successfulRequests + outcome.latencyMs) / successes.coerceAtLeast(1L))
+                } else provider.averageLatencyMs
+                repository.updateProvider(provider.id, mapOf(
+                    "status" to outcome.status.name,
+                    "lastLatencyMs" to outcome.latencyMs,
+                    "lastError" to if (isSuccess) "" else outcome.detail,
+                    "totalRequests" to total,
+                    "successfulRequests" to successes,
+                    "consecutiveFailures" to if (isSuccess) 0L else provider.consecutiveFailures + 1L,
+                    "lastSuccessAtMillis" to if (isSuccess) System.currentTimeMillis() else provider.lastSuccessAtMillis,
+                    "lastCheckedAtMillis" to System.currentTimeMillis(),
+                    "averageLatencyMs" to average,
+                    "uptimePercent" to (successes.toDouble() * 100.0 / total.coerceAtLeast(1L))
+                ))
+            }
+            _statusBanner.value = "Provider health check complete: ${targets.size} endpoint(s) checked."
         }
     }
 
@@ -1283,7 +1344,7 @@ class AtlasViewModel(
             _statusBanner.value = "Running 3 real inference samples on ${provider.name}..."
             val samples = mutableListOf<Long>()
             var failure: String? = null
-            repeat(3) { index ->
+            for (index in 0 until 3) {
                 val result = modelCenterRuntime.generate(
                     prompt = "Reply with exactly: ATLAS_BENCHMARK_${index + 1}",
                     candidates = listOf(provider),
@@ -1291,7 +1352,7 @@ class AtlasViewModel(
                 )
                 result.onSuccess { samples += it.trace.latencyMs }
                     .onFailure { failure = it.localizedMessage ?: "Inference failed." }
-                if (failure != null) return@repeat
+                if (failure != null) break
             }
             if (samples.isEmpty()) {
                 repository.updateProvider(provider.id, mapOf("status" to IntegrationStatus.FAILED.name, "lastError" to failure.orEmpty()))

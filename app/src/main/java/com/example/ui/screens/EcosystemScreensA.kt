@@ -19,6 +19,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import com.example.core.model.*
 import com.example.core.ai.InstalledLocalModel
 import com.example.ui.AtlasViewModel
@@ -438,6 +439,13 @@ fun AgentCouncilScreen(viewModel: AtlasViewModel) {
 @Composable
 fun ModelCenterScreen(viewModel: AtlasViewModel) {
     BackHandler { viewModel.navigateTo(AtlasDestination.HOME) }
+    LaunchedEffect(Unit) {
+        viewModel.refreshProviderHealth()
+        while (true) {
+            delay(5 * 60 * 1000L)
+            viewModel.refreshProviderHealth()
+        }
+    }
     val providers by viewModel.providers.collectAsStateWithLifecycle()
     val localModels by viewModel.localModels.collectAsStateWithLifecycle()
     val localModelStatus by viewModel.localModelStatus.collectAsStateWithLifecycle()
@@ -479,6 +487,10 @@ fun ModelCenterScreen(viewModel: AtlasViewModel) {
                     IconButton(onClick = { viewModel.deleteLocalModel(model.fileName) }) { Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete local model", tint = MaterialTheme.colorScheme.error) }
                 }
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                FilledTonalButton(onClick = { viewModel.setModelOverride("LOCAL") }, modifier = Modifier.weight(1f)) { Text("Use Local") }
+                OutlinedButton(onClick = { viewModel.setModelOverride("AUTO") }, modifier = Modifier.weight(1f)) { Text("Auto Route") }
+            }
             OutlinedButton(onClick = { viewModel.unloadLocalModel() }, modifier = Modifier.fillMaxWidth()) { Text("Unload active local model") }
         }
         Button(
@@ -504,6 +516,11 @@ fun ModelCenterScreen(viewModel: AtlasViewModel) {
                     Text(
                         "Endpoint: ${p.baseUrl.ifBlank { "Not configured" }}${if (p.lastLatencyMs > 0) " • ${p.lastLatencyMs}ms" else ""}",
                         style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        "Health: ${p.uptimePercent.toInt()}% measured uptime • ${p.totalRequests} requests • ${p.consecutiveFailures} consecutive failures • avg ${p.averageLatencyMs}ms",
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     if (p.lastError.isNotBlank()) {

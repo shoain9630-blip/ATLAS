@@ -258,6 +258,13 @@ data class ProviderConfig(
     val enabled: Boolean = true,
     val lastLatencyMs: Long = 0L,
     val lastError: String = "",
+    val totalRequests: Long = 0L,
+    val successfulRequests: Long = 0L,
+    val consecutiveFailures: Long = 0L,
+    val lastSuccessAtMillis: Long = 0L,
+    val lastCheckedAtMillis: Long = 0L,
+    val averageLatencyMs: Long = 0L,
+    val uptimePercent: Double = 0.0,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

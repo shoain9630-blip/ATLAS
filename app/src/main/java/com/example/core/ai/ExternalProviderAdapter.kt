@@ -1,6 +1,7 @@
 package com.example.core.ai
 
 import com.example.core.model.IntegrationStatus
+import com.example.core.model.ProviderType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -55,14 +56,17 @@ class ExternalProviderAdapter {
 
     suspend fun testConnectivity(
         baseUrl: String,
-        apiKey: String?
+        apiKey: String?,
+        providerType: String? = null
     ): ProviderTestResult = withContext(Dispatchers.IO) {
         val validated = validateEndpoint(baseUrl).getOrElse {
             return@withContext ProviderTestResult(IntegrationStatus.FAILED, 0L, it.message ?: "Invalid URL")
         }
         val start = System.currentTimeMillis()
         try {
-            val reqBuilder = Request.Builder().url("$validated/models").get()
+            val ollamaNative = providerType == ProviderType.OLLAMA.name && !validated.endsWith("/v1")
+            val probeUrl = if (ollamaNative) "$validated/api/tags" else "$validated/models"
+            val reqBuilder = Request.Builder().url(probeUrl).get()
             if (!apiKey.isNullOrBlank()) {
                 reqBuilder.addHeader("Authorization", "Bearer $apiKey")
             }
@@ -72,7 +76,8 @@ class ExternalProviderAdapter {
                 when {
                     res.isSuccessful -> {
                         val count = try {
-                            JSONObject(body).optJSONArray("data")?.length() ?: 0
+                            val json = JSONObject(body)
+                            json.optJSONArray(if (ollamaNative) "models" else "data")?.length() ?: 0
                         } catch (_: Exception) { 0 }
                         ProviderTestResult(
                             IntegrationStatus.CONNECTED,
@@ -100,7 +105,8 @@ class ExternalProviderAdapter {
         baseUrl: String,
         modelId: String,
         apiKey: String?,
-        prompt: String = "Respond with exactly: ATLAS_OK"
+        prompt: String = "Respond with exactly: ATLAS_OK",
+        providerType: String? = null
     ): ProviderTestResult = withContext(Dispatchers.IO) {
         val validated = validateEndpoint(baseUrl).getOrElse {
             return@withContext ProviderTestResult(IntegrationStatus.FAILED, 0L, it.message ?: "Invalid URL")
@@ -108,18 +114,19 @@ class ExternalProviderAdapter {
         if (modelId.isBlank()) {
             return@withContext ProviderTestResult(IntegrationStatus.FAILED, 0L, "Model identifier is required.")
         }
+        val ollamaNative = providerType == ProviderType.OLLAMA.name && !validated.endsWith("/v1")
         val payload = JSONObject().apply {
             put("model", modelId)
             put("messages", JSONArray().put(JSONObject().apply {
                 put("role", "user")
                 put("content", prompt)
             }))
-            put("max_tokens", 64)
+            if (ollamaNative) put("stream", false) else put("max_tokens", 64)
         }
         val start = System.currentTimeMillis()
         try {
             val reqBuilder = Request.Builder()
-                .url("$validated/chat/completions")
+                .url(if (ollamaNative) "$validated/api/chat" else "$validated/chat/completions")
                 .post(payload.toString().toRequestBody("application/json".toMediaType()))
             if (!apiKey.isNullOrBlank()) {
                 reqBuilder.addHeader("Authorization", "Bearer $apiKey")
@@ -135,12 +142,9 @@ class ExternalProviderAdapter {
                     )
                 }
                 val content = try {
-                    JSONObject(body)
-                        .optJSONArray("choices")
-                        ?.optJSONObject(0)
-                        ?.optJSONObject("message")
-                        ?.optString("content")
-                        .orEmpty()
+                    val json = JSONObject(body)
+                    if (ollamaNative) json.optJSONObject("message")?.optString("content").orEmpty()
+                    else json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content").orEmpty()
                 } catch (_: Exception) { "" }
 
                 if (content.isNotBlank()) {

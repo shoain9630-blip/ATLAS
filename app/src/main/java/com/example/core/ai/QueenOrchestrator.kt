@@ -444,6 +444,7 @@ Work only on the assigned task. State assumptions and uncertainty. Never claim t
         historyMessages: List<ChatMessage>,
         memories: List<MemoryRecord>,
         availableAgents: List<AgentDefinition>,
+        worker: AgentWorker? = null,
         onProgress: (String) -> Unit = {}
     ): QueenOrchestrationResult {
         val started = System.currentTimeMillis()
@@ -471,7 +472,7 @@ Work only on the assigned task. State assumptions and uncertainty. Never claim t
                 }
             )
         }
-        val results = executeAgentTasks(tasks, createModelAgentWorker(availableAgents, memories))
+        val results = executeAgentTasks(tasks, worker ?: createModelAgentWorker(availableAgents, memories))
         val successful = results.filter { it.success }
         if (successful.size < 2) {
             onProgress("Council returned fewer than two successful results; using single-agent fallback...")

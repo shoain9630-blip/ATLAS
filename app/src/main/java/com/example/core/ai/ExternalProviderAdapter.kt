@@ -62,7 +62,7 @@ class ExternalProviderAdapter {
         }
         val start = System.currentTimeMillis()
         try {
-            val reqBuilder = Request.Builder().url("$validated/models").get()
+            val reqBuilder = Request.Builder().url(modelsUrl(validated)).get()
             if (!apiKey.isNullOrBlank()) {
                 reqBuilder.addHeader("Authorization", "Bearer $apiKey")
             }
@@ -96,6 +96,20 @@ class ExternalProviderAdapter {
         }
     }
 
+    private fun chatCompletionsUrl(baseUrl: String): String {
+        val clean = baseUrl.trim().trimEnd('/')
+        return when {
+            clean.endsWith("/chat/completions") -> clean
+            clean.endsWith("/v1") -> "$clean/chat/completions"
+            else -> "$clean/v1/chat/completions"
+        }
+    }
+
+    private fun modelsUrl(baseUrl: String): String {
+        val clean = baseUrl.trim().trimEnd('/')
+        return if (clean.endsWith("/v1")) "$clean/models" else "$clean/v1/models"
+    }
+
     suspend fun testInference(
         baseUrl: String,
         modelId: String,
@@ -119,7 +133,7 @@ class ExternalProviderAdapter {
         val start = System.currentTimeMillis()
         try {
             val reqBuilder = Request.Builder()
-                .url("$validated/chat/completions")
+                .url(chatCompletionsUrl(validated))
                 .post(payload.toString().toRequestBody("application/json".toMediaType()))
             if (!apiKey.isNullOrBlank()) {
                 reqBuilder.addHeader("Authorization", "Bearer $apiKey")
@@ -167,4 +181,49 @@ class ExternalProviderAdapter {
             )
         }
     }
+
+    /** Executes one real OpenAI-compatible chat completion request. */
+    suspend fun generate(
+        baseUrl: String,
+        modelId: String,
+        apiKey: String?,
+        prompt: String,
+        maxTokens: Int = 2048
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val validated = validateEndpoint(baseUrl).getOrElse { return@withContext Result.failure(it) }
+        if (modelId.isBlank()) return@withContext Result.failure(IllegalArgumentException("Model identifier is required."))
+        if (prompt.isBlank()) return@withContext Result.failure(IllegalArgumentException("Prompt is empty."))
+        val payload = JSONObject().apply {
+            put("model", modelId)
+            put("messages", JSONArray().put(JSONObject().apply {
+                put("role", "user")
+                put("content", prompt.take(24000))
+            }))
+            put("max_tokens", maxTokens.coerceIn(64, 8192))
+        }
+        try {
+            val request = Request.Builder()
+                .url(chatCompletionsUrl(validated))
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                .apply { if (!apiKey.isNullOrBlank()) addHeader("Authorization", "Bearer $apiKey") }
+                .build()
+            client.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(IllegalStateException("Provider returned HTTP ${response.code}: ${body.take(180)}"))
+                }
+                val content = runCatching {
+                    val choice = JSONObject(body).optJSONArray("choices")?.optJSONObject(0)
+                    choice?.optJSONObject("message")?.optString("content")
+                        ?.takeIf { it.isNotBlank() }
+                        ?: choice?.optString("text").orEmpty()
+                }.getOrDefault("")
+                if (content.isBlank()) Result.failure(IllegalStateException("Provider response contained no assistant content."))
+                else Result.success(content)
+            }
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("Inference request failed: ${e.localizedMessage ?: e.javaClass.simpleName}", e))
+        }
+    }
+
 }

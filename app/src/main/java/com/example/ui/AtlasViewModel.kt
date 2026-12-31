@@ -384,7 +384,9 @@ class AtlasViewModel(
                     providers.value,
                     _selectedModelOverride.value
                 )
-                val modelCenterResult = if (attachment?.imageBitmap == null && externalCandidates.isNotEmpty()) {
+                val useCouncil = routePreview.complexity == "HIGH" && attachment == null &&
+                    _selectedAgentOverride.value == "QUEEN AI" && agents.value.count { it.enabled } >= 2
+                val modelCenterResult = if (!useCouncil && attachment?.imageBitmap == null && externalCandidates.isNotEmpty()) {
                     _streamingStatus.value = "Model Center routing across ${externalCandidates.size} provider(s)..."
                     modelCenterRuntime.generate(
                         prompt = buildString {
@@ -403,7 +405,25 @@ class AtlasViewModel(
                     }
                 } else null
 
-                val result = if (modelCenterResult != null) {
+                val result = if (useCouncil) {
+                    val councilWorker = if (externalCandidates.isNotEmpty()) AgentWorker { task ->
+                        val generated = modelCenterRuntime.generate(
+                            prompt = task.prompt,
+                            candidates = externalCandidates,
+                            apiKeyFor = { providerId -> vault.getSecret(GuardianVault.providerKeySlot(providerId)) },
+                            onAttempt = { providerName -> _streamingStatus.value = "${task.agentId}: trying $providerName..." }
+                        ).getOrElse { throw it }
+                        AgentTaskResult(task.id, task.agentId, true, generated.text, latencyMs = generated.trace.latencyMs)
+                    } else null
+                    queen.executeCouncilChat(
+                        userPrompt = prompt,
+                        historyMessages = currentMessages,
+                        memories = memories.value,
+                        availableAgents = agents.value,
+                        worker = councilWorker,
+                        onProgress = { _streamingStatus.value = it }
+                    ).also { _streamingText.value = it.text }
+                } else if (modelCenterResult != null) {
                     repository.updateProvider(
                         modelCenterResult.providerId,
                         mapOf(
@@ -415,18 +435,7 @@ class AtlasViewModel(
                     _streamingText.value = modelCenterResult.text
                     QueenOrchestrationResult(modelCenterResult.text, modelCenterResult.trace)
                 } else {
-                    val useCouncil = routePreview.complexity == "HIGH" && attachment == null &&
-                        _selectedAgentOverride.value == "QUEEN AI" && agents.value.count { it.enabled } >= 2
-                    if (useCouncil) {
-                        queen.executeCouncilChat(
-                            userPrompt = prompt,
-                            historyMessages = currentMessages,
-                            memories = memories.value,
-                            availableAgents = agents.value,
-                            onProgress = { _streamingStatus.value = it }
-                        ).also { _streamingText.value = it.text }
-                    } else {
-                        queen.executeStreamingChat(
+                    queen.executeStreamingChat(
                             userPrompt = prompt,
                             historyMessages = currentMessages,
                             memories = memories.value,

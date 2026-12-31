@@ -29,8 +29,8 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
       - uses: gradle/actions/setup-gradle@v4
-      - name: Install Android platform
-        run: sdkmanager "platforms;android-37"
+      - name: Install Android 17 SDK platform
+        run: sdkmanager "platforms;android-37.0"
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
       - name: Run unit tests

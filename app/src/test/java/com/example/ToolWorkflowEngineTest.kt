@@ -32,6 +32,7 @@ class ToolWorkflowEngineTest {
         assertEquals(2, result.steps.first().attempts)
         assertEquals(1, result.steps.last().attempts)
         root.deleteRecursively()
+        Unit
     }
 
     @Test fun failedDependencyBlocksDownstreamAndCycleIsReported() = runBlocking {
@@ -54,6 +55,7 @@ class ToolWorkflowEngineTest {
         ))
         assertTrue(cycle.steps.all { it.error.contains("cycle") })
         root.deleteRecursively()
+        Unit
     }
 
     @Test fun fingerprintIsStableAndOrderIndependent() {

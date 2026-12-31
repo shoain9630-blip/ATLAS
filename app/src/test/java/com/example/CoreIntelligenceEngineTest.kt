@@ -31,6 +31,14 @@ class CoreIntelligenceEngineTest {
         assertEquals(0L, engine.score("reasoning"))
         try { engine.record("token=secret", true); fail("invalid category accepted") } catch (_: IllegalArgumentException) { }
     }
+    @Test fun feedbackSnapshotRestoresBoundedScores() {
+        val engine = LearningFeedbackEngine(2)
+        engine.restore(mapOf("reasoning" to 15_000L, "planning" to -4L, "bad key!" to 8L))
+        assertEquals(10_000L, engine.score("reasoning"))
+        assertEquals(-4L, engine.score("planning"))
+        assertEquals(0L, engine.score("bad key!"))
+    }
+
     @Test fun errorsRetryOnlyTransientFailuresWithinLimit() {
         val engine = ErrorDetectionCorrectionEngine(1)
         assertTrue(engine.diagnose("HTTP 503 timeout", 0).retryable)

@@ -112,6 +112,14 @@ class LearningFeedbackEngine(private val maxSignals: Int = 500) {
     }
     fun score(category: String): Long = signals[category] ?: 0L
     fun snapshot(): Map<String, Long> = signals.toSortedMap().toMap()
+    fun restore(snapshot: Map<String, Long>) {
+        signals.clear()
+        snapshot.entries.asSequence()
+            .filter { it.key.matches(Regex("[A-Za-z0-9_.-]{1,64}")) }
+            .sortedBy { it.key }
+            .take(maxSignals)
+            .forEach { (key, value) -> signals[key] = value.coerceIn(-10_000L, 10_000L) }
+    }
 }
 
 enum class ErrorKind { TRANSIENT, AUTHORIZATION, INVALID_INPUT, NOT_FOUND, UNKNOWN }

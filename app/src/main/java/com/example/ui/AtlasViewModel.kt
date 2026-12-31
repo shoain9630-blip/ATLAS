@@ -122,6 +122,8 @@ class AtlasViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "DARK")
     val autoMemoryExtract: StateFlow<Boolean> = prefs.autoMemoryExtract
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), true)
+    val learningFeedback: StateFlow<Map<String, Long>> = prefs.learningFeedback
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyMap())
     val requireTerminalApproval: StateFlow<Boolean> = prefs.requireTerminalApproval
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), true)
     val autoSpeakReplies: StateFlow<Boolean> = prefs.autoSpeakReplies
@@ -201,6 +203,9 @@ class AtlasViewModel(
     val genesisOutput: StateFlow<String> = _genesisOutput.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            prefs.learningFeedback.collect { snapshot -> queen.restoreLearningFeedback(snapshot) }
+        }
         viewModelScope.launch {
             agents.collect { profiles ->
                 profiles.forEach { agent ->
@@ -734,6 +739,14 @@ class AtlasViewModel(
     fun stopVoiceCapture() {
         voiceController.stopListening()
         _isListeningVoice.value = false
+    }
+
+    fun recordResponseFeedback(category: String, helpful: Boolean) {
+        viewModelScope.launch {
+            runCatching { prefs.recordLearningFeedback(category, helpful) }
+                .onSuccess { queen.recordLearningFeedback(category, helpful) }
+                .onFailure { _statusBanner.value = "Feedback save failed: ${it.localizedMessage}" }
+        }
     }
 
     // --- Memory Universe ---

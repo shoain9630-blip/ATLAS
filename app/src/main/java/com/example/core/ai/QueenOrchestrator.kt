@@ -252,6 +252,9 @@ class QueenOrchestrator(
 
     private val coreIntelligence = CoreIntelligenceEngine()
 
+    fun restoreLearningFeedback(snapshot: Map<String, Long>) = coreIntelligence.learning.restore(snapshot)
+    fun recordLearningFeedback(category: String, helpful: Boolean) = coreIntelligence.learning.record(category, helpful)
+
     fun selectRelevantMemories(prompt: String, memories: List<MemoryRecord>, limit: Int = 5): List<MemoryRecord> {
         if (memories.isEmpty() || limit <= 0) return emptyList()
         val byId = memories.associateBy { it.id }

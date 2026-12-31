@@ -450,3 +450,25 @@ test("Agent Council memories remain owner-scoped and agent-key immutable", async
   await assertFails(bobDb.doc(`users/${ALICE_UID}/agentMemories/mem_council_1`).get());
 });
 
+test("Agent Council version snapshots are immutable and owner-scoped", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const versionRef = aliceDb.doc(`users/${ALICE_UID}/agentVersions/ver_ag_council_001_v1`);
+
+  await assertSucceeds(versionRef.set({
+    userId: ALICE_UID,
+    agentId: "ag_council_001",
+    version: 1,
+    name: "Web Researcher",
+    roleDescription: "Research and synthesize public information.",
+    systemPrompt: "You are the ATLAS Web Researcher.",
+    preferredModel: "configured-default",
+    published: true,
+    createdAt: pastDate(1000),
+  }));
+
+  await assertSucceeds(versionRef.get());
+  await assertFails(versionRef.update({ name: "Changed without version bump" }));
+  await assertFails(bobDb.doc(`users/${ALICE_UID}/agentVersions/ver_ag_council_001_v1`).get());
+});
+

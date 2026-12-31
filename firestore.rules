@@ -316,6 +316,23 @@ service cloud.firestore {
         allow delete: if isOwner(userId) && isValidId(taskId);
       }
 
+      match /agentVersions/{versionId} {
+        allow get: if isOwner(userId) && isValidId(versionId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(versionId) &&
+          incoming().keys().hasAll(['userId', 'agentId', 'version', 'name', 'roleDescription', 'systemPrompt', 'preferredModel', 'published', 'createdAt']) &&
+          incoming().keys().hasOnly(['userId', 'agentId', 'version', 'name', 'roleDescription', 'systemPrompt', 'preferredModel', 'published', 'createdAt']) &&
+          incoming().userId == userId &&
+          incoming().agentId is string && incoming().agentId.size() >= 1 && incoming().agentId.size() <= 128 &&
+          incoming().version is int && incoming().version >= 1 &&
+          incoming().name is string && incoming().name.size() >= 1 && incoming().name.size() <= 100 &&
+          incoming().roleDescription is string && incoming().roleDescription.size() <= 1000 &&
+          incoming().systemPrompt is string && incoming().systemPrompt.size() <= 8000 &&
+          incoming().preferredModel is string && incoming().preferredModel.size() <= 128 &&
+          incoming().published is bool && isValidPastOrNowTimestamp(incoming().createdAt);
+        allow update, delete: if false;
+      }
+
       match /agentMessages/{messageId} {
         allow get: if isOwner(userId) && isValidId(messageId);
         allow list: if isOwner(userId);

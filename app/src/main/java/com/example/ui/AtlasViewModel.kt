@@ -111,6 +111,7 @@ class AtlasViewModel(
     val agents: StateFlow<List<AgentDefinition>> = safeListState(repository.observeAgents())
     val councilTasks: StateFlow<List<AgentTaskRecord>> = safeListState(repository.observeAgentTasks())
     val councilMessages: StateFlow<List<AgentMessageRecord>> = safeListState(repository.observeAgentMessages())
+    val councilVersions: StateFlow<List<AgentVersionRecord>> = safeListState(repository.observeAgentVersions())
     val councilMemories: StateFlow<List<AgentMemoryRecord>> = safeListState(repository.observeAgentMemories())
     val providers: StateFlow<List<ProviderConfig>> = safeListState(repository.observeProviders())
     val automations: StateFlow<List<AutomationWorkflow>> = safeListState(repository.observeAutomations())
@@ -225,16 +226,28 @@ class AtlasViewModel(
                 profiles.forEach { agent ->
                     val registry = queen.executionRuntime.councilEngine.registry
                     if (registry.resolve(agent.id) == null) {
-                        registry.register(
-                            AgentRegistryProfile(
-                                id = agent.id,
-                                name = agent.name,
-                                description = agent.roleDescription,
-                                version = 1,
-                                published = !agent.customAgent,
-                                enabled = agent.enabled
-                            )
+                        val profile = AgentRegistryProfile(
+                            id = agent.id,
+                            name = agent.name,
+                            description = agent.roleDescription,
+                            version = 1,
+                            published = !agent.customAgent,
+                            enabled = agent.enabled
                         )
+                        if (registry.register(profile)) {
+                            repository.saveAgentVersion(
+                                AgentVersionRecord(
+                                    userId = userId,
+                                    agentId = agent.id,
+                                    version = profile.version.toLong(),
+                                    name = agent.name,
+                                    roleDescription = agent.roleDescription,
+                                    systemPrompt = agent.systemPrompt,
+                                    preferredModel = agent.preferredModel,
+                                    published = profile.published
+                                )
+                            )
+                        }
                     } else {
                         registry.setEnabled(agent.id, agent.enabled)
                     }

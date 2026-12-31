@@ -185,6 +185,21 @@ data class AgentTaskRecord(
 
 @Keep
 @IgnoreExtraProperties
+data class AgentVersionRecord(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val agentId: String = "",
+    val version: Long = 1L,
+    val name: String = "",
+    val roleDescription: String = "",
+    val systemPrompt: String = "",
+    val preferredModel: String = "",
+    val published: Boolean = false,
+    val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
 data class AgentMessageRecord(
     @DocumentId val id: String = "",
     val userId: String = "",

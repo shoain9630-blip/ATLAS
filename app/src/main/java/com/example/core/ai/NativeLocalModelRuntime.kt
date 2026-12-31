@@ -165,7 +165,7 @@ class NativeLocalModelRuntime(private val context: Context) {
             val session = checkNotNull(conversation) { "No native local model is loaded." }
             val started = System.currentTimeMillis()
             val output = StringBuilder()
-            session.sendMessageStream(prompt).collect { chunk -> output.append(chunk.toString()) }
+            session.sendMessageAsync(prompt).collect { chunk -> output.append(chunk.toString()) }
             val text = output.toString().trim()
             check(text.isNotBlank()) { "The local model returned an empty response." }
             NativeLocalGenerationResult(text, loadedModelName, (System.currentTimeMillis() - started).coerceAtLeast(1L))

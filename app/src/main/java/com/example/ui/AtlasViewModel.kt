@@ -918,22 +918,17 @@ class AtlasViewModel(
                         val specialist = agents.value.firstOrNull { it.id == task.agentId && it.enabled }
                             ?: throw IllegalStateException("Assigned specialist is not enabled or registered.")
                         val priorMemory = councilMemories.value.filter { it.agentId == specialist.id }.take(8)
-                            .joinToString("
-") { "${it.memoryKey}: ${it.content.take(500)}" }
+                            .joinToString("\n") { "${it.memoryKey}: ${it.content.take(500)}" }
                         val prompt = buildString {
-                            append("Council task: ").append(task.title).append("
-")
+                            append("Council task: ").append(task.title).append('\n')
                             append(task.prompt)
-                            if (priorMemory.isNotBlank()) append("
-
-Private memory for this specialist only:
-").append(priorMemory)
-                            memory.get("last_task_summary")?.let { append("
-
-Previous private task note: ").append(it.take(1000)) }
-                            append("
-
-Return the deliverable, assumptions, evidence and any unresolved uncertainty.")
+                            if (priorMemory.isNotBlank()) {
+                                append("\n\nPrivate memory for this specialist only:\n").append(priorMemory)
+                            }
+                            memory.get("last_task_summary")?.let {
+                                append("\n\nPrevious private task note: ").append(it.take(1000))
+                            }
+                            append("\n\nReturn the deliverable, assumptions, evidence and any unresolved uncertainty.")
                         }
                         val response = queen.executeStreamingChat(
                             userPrompt = prompt,
@@ -956,11 +951,16 @@ Return the deliverable, assumptions, evidence and any unresolved uncertainty.")
                     },
                     verifier = CouncilResultVerifier { task, output ->
                         val verifier = agents.value.firstOrNull { it.name == "Verification Agent" && it.enabled }
-                        val reviewPrompt = "Review this specialist deliverable against its task. Return exactly PASS on the first line only if it is complete, internally consistent, addresses the request, and contains no unsupported claim presented as fact. Otherwise return REVISE on the first line and concise reasons.
-TASK: ${task.title}
-REQUIREMENTS: ${task.prompt}
-DELIVERABLE:
-${output.take(9000)}"
+                        val reviewPrompt = """
+                            Review this specialist deliverable against its task.
+                            Return exactly PASS on the first line only if it is complete, internally consistent,
+                            addresses the request, and contains no unsupported claim presented as fact.
+                            Otherwise return REVISE on the first line and concise reasons.
+                            TASK: ${task.title}
+                            REQUIREMENTS: ${task.prompt}
+                            DELIVERABLE:
+                            ${output.take(9000)}
+                        """.trimIndent()
                         val review = queen.executeStreamingChat(
                             userPrompt = reviewPrompt,
                             historyMessages = emptyList(),

@@ -1,21 +1,21 @@
 package com.example.core.tools
 
 import java.io.File
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 enum class ToolRisk { READ_ONLY, WRITE, EXTERNAL, DESTRUCTIVE }
 enum class ToolPermission { ALLOW, DENY, REQUIRE_APPROVAL }
 
-data class ToolDefinition(val id: String, val name: String, val description: String, val category: String,
+data class ToolDefinition(
+    val id: String, val name: String, val description: String, val category: String,
     val risk: ToolRisk, val requiredArguments: Set<String> = emptySet(), val custom: Boolean = false,
-    val enabled: Boolean = true)
-data class ToolRequest(val toolId: String, val arguments: Map<String, String>, val requestedBy: String,
-    val approvalId: String? = null)
-data class ToolExecutionContext(val userId: String, val workspaceRoot: File,
-    val attributes: Map<String, String> = emptyMap())
-data class ToolExecutionResult(val executionId: String, val toolId: String, val success: Boolean,
-    val output: String, val verified: Boolean, val error: String? = null)
+    val enabled: Boolean = true
+)
+data class ToolRequest(val toolId: String, val arguments: Map<String, String>, val requestedBy: String, val approvalId: String? = null)
+data class ToolExecutionContext(val userId: String, val workspaceRoot: File, val attributes: Map<String, String> = emptyMap())
+data class ToolExecutionResult(val executionId: String, val toolId: String, val success: Boolean, val output: String, val verified: Boolean, val error: String? = null)
 fun interface ToolExecutor { suspend fun execute(context: ToolExecutionContext, arguments: Map<String, String>): Result<String> }
 fun interface ToolPermissionPolicy { fun permissionFor(definition: ToolDefinition, request: ToolRequest): ToolPermission }
 fun interface ToolApprovalStore {
@@ -25,12 +25,16 @@ fun interface ToolApprovalStore {
 fun interface ToolAuditSink { suspend fun record(event: String, executionId: String, toolId: String, detail: String) }
 
 object ToolRequestFingerprint {
-    fun of(arguments: Map<String, String>): String =
-        arguments.toSortedMap().entries.joinToString("|") { it.key + "=" + it.value }
-            .hashCode().toUInt().toString(16)
+    fun of(arguments: Map<String, String>): String {
+        val canonical = arguments.toSortedMap().entries.joinToString("\n") {
+            it.key.length.toString() + ":" + it.key + it.value.length.toString() + ":" + it.value
+        }
+        return MessageDigest.getInstance("SHA-256")
+            .digest(canonical.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }
 }
 
-/** Default-deny for changes and external actions: they require a user-issued approval token. */
 class RiskBasedToolPermissionPolicy : ToolPermissionPolicy {
     override fun permissionFor(definition: ToolDefinition, request: ToolRequest): ToolPermission =
         when (definition.risk) {
@@ -45,17 +49,14 @@ class ToolRegistry {
     private val entries = ConcurrentHashMap<String, Entry>()
 
     fun register(definition: ToolDefinition, executor: ToolExecutor): Result<Unit> {
-        if (definition.id.isBlank() || definition.id.any { !(it.isLetterOrDigit() || it in "._-") })
-            return Result.failure(IllegalArgumentException("Invalid tool id."))
-        if (definition.name.isBlank() || definition.description.isBlank())
-            return Result.failure(IllegalArgumentException("Tool name and description are required."))
+        if (!validDefinition(definition)) return Result.failure(IllegalArgumentException("Invalid tool definition."))
         if (entries.putIfAbsent(definition.id, Entry(definition, executor)) != null)
             return Result.failure(IllegalStateException("Tool already registered."))
         return Result.success(Unit)
     }
 
     fun replaceCustom(definition: ToolDefinition, executor: ToolExecutor): Result<Unit> {
-        if (!definition.custom || definition.id.isBlank())
+        if (!definition.custom || !validDefinition(definition))
             return Result.failure(IllegalArgumentException("A valid custom tool definition is required."))
         val existing = entries[definition.id]
         if (existing != null && !existing.definition.custom)
@@ -79,15 +80,26 @@ class ToolRegistry {
 
     internal fun resolve(id: String): Pair<ToolDefinition, ToolExecutor>? =
         entries[id]?.let { it.definition to it.executor }
+
+    private fun validDefinition(definition: ToolDefinition): Boolean =
+        definition.id.isNotBlank() && definition.id.length <= 100 &&
+            definition.id.all { it.isLetterOrDigit() || it in "._-" } &&
+            definition.name.isNotBlank() && definition.name.length <= 120 &&
+            definition.description.isNotBlank() && definition.description.length <= 1000 &&
+            definition.category.isNotBlank() && definition.category.length <= 80 &&
+            definition.requiredArguments.size <= 30 &&
+            definition.requiredArguments.all { it.isNotBlank() && it.length <= 80 }
 }
 
-class ToolExecutionEngine(private val registry: ToolRegistry, private val policy: ToolPermissionPolicy,
+class ToolExecutionEngine(
+    private val registry: ToolRegistry, private val policy: ToolPermissionPolicy,
     private val approvals: ToolApprovalStore, private val audit: ToolAuditSink,
-    private val now: () -> Long = System::currentTimeMillis) {
-
+    private val now: () -> Long = System::currentTimeMillis
+) {
     fun requestApproval(request: ToolRequest, approvedBy: String, ttlMs: Long = 300_000L): String? {
         val resolved = registry.resolve(request.toolId) ?: return null
-        if (!resolved.first.enabled || policy.permissionFor(resolved.first, request) != ToolPermission.REQUIRE_APPROVAL) return null
+        if (!resolved.first.enabled || approvedBy.isBlank() ||
+            policy.permissionFor(resolved.first, request) != ToolPermission.REQUIRE_APPROVAL) return null
         if (resolved.first.requiredArguments.any { request.arguments[it].isNullOrBlank() }) return null
         return approvals.issue(request.toolId, ToolRequestFingerprint.of(request.arguments),
             approvedBy, now() + ttlMs.coerceIn(1_000L, 900_000L))

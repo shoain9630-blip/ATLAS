@@ -303,6 +303,15 @@ service cloud.firestore {
           isValidPastOrNowTimestamp(incoming().createdAt) && isValidPastOrNowTimestamp(incoming().updatedAt);
         allow update: if isOwner(userId) && isValidId(taskId) && incoming().userId == existing().userId &&
           incoming().createdAt == existing().createdAt &&
+          incoming().status in ['QUEUED', 'RUNNING', 'VERIFIED', 'NEEDS_REVIEW', 'FAILED', 'BLOCKED'] &&
+          incoming().ownerId is string && incoming().ownerId.size() <= 128 &&
+          incoming().result is string && incoming().result.size() <= 12000 &&
+          incoming().verificationStatus is string && incoming().verificationStatus.size() <= 40 &&
+          incoming().verificationSummary is string && incoming().verificationSummary.size() <= 2000 &&
+          incoming().latencyMs is int && incoming().latencyMs >= 0 &&
+          incoming().attempt is int && incoming().attempt >= 0 &&
+          incoming().priority is int && incoming().priority >= 1 && incoming().priority <= 10 &&
+          isValidPastOrNowTimestamp(incoming().updatedAt) &&
           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'ownerId', 'result', 'verificationStatus', 'verificationSummary', 'latencyMs', 'attempt', 'priority', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(taskId);
       }

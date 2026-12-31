@@ -228,6 +228,30 @@ class AtlasFirestoreRepository(private val db: FirebaseFirestore) {
                 batch.commit().await()
             }
 
+            // Persist immutable version-1 snapshots for the built-in marketplace catalogue.
+            val versionsRef = userDoc(uid).collection("agentVersions")
+            val versionsSnap = versionsRef.get().await()
+            val existingVersionIds = versionsSnap.documents.map { it.id }.toSet()
+            val missingVersions = DefaultCatalog.seedAgents(uid).filterNot { "ver_" + it.id + "_v1" in existingVersionIds }
+            if (missingVersions.isNotEmpty()) {
+                val batch = db.batch()
+                missingVersions.forEach { agent ->
+                    val versionRef = versionsRef.document("ver_" + agent.id + "_v1")
+                    batch.set(versionRef, mapOf(
+                        "userId" to uid,
+                        "agentId" to agent.id.take(128),
+                        "version" to 1L,
+                        "name" to agent.name.take(100),
+                        "roleDescription" to agent.roleDescription.take(1000),
+                        "systemPrompt" to agent.systemPrompt.take(8000),
+                        "preferredModel" to agent.preferredModel.take(128),
+                        "published" to !agent.customAgent,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    ))
+                }
+                batch.commit().await()
+            }
+
             // Seed providers if empty
             val provSnap = userDoc(uid).collection("providers").limit(1).get().await()
             if (provSnap.isEmpty) {

@@ -234,20 +234,7 @@ class AtlasViewModel(
                             published = !agent.customAgent,
                             enabled = agent.enabled
                         )
-                        if (registry.register(profile)) {
-                            repository.saveAgentVersion(
-                                AgentVersionRecord(
-                                    userId = userId,
-                                    agentId = agent.id,
-                                    version = profile.version.toLong(),
-                                    name = agent.name,
-                                    roleDescription = agent.roleDescription,
-                                    systemPrompt = agent.systemPrompt,
-                                    preferredModel = agent.preferredModel,
-                                    published = profile.published
-                                )
-                            )
-                        }
+                        registry.register(profile)
                     } else {
                         registry.setEnabled(agent.id, agent.enabled)
                     }

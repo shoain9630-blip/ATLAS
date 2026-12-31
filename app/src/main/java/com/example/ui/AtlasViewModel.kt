@@ -415,24 +415,32 @@ class AtlasViewModel(
                     _streamingText.value = modelCenterResult.text
                     QueenOrchestrationResult(modelCenterResult.text, modelCenterResult.trace)
                 } else {
-                    queen.executeStreamingChat(
-                        userPrompt = prompt,
-                        historyMessages = currentMessages,
-                        memories = memories.value,
-                        availableAgents = agents.value,
-                        manualModelOverride = _selectedModelOverride.value,
-                        manualAgentOverride = _selectedAgentOverride.value,
-                        attachedImage = attachment?.imageBitmap,
-                        attachedDocumentText = attachment?.documentText,
-                        onDelta = { accumulated, modelUsed, fallback ->
-                            _streamingText.value = accumulated
-                            _streamingStatus.value = if (fallback) {
-                                "Fallback active: streaming from $modelUsed..."
-                            } else {
-                                "Streaming from $modelUsed..."
+                    val useCouncil = routePreview.complexity == "HIGH" && attachment == null &&
+                        _selectedAgentOverride.value == "QUEEN AI" && agents.value.count { it.enabled } >= 2
+                    if (useCouncil) {
+                        queen.executeCouncilChat(
+                            userPrompt = prompt,
+                            historyMessages = currentMessages,
+                            memories = memories.value,
+                            availableAgents = agents.value,
+                            onProgress = { _streamingStatus.value = it }
+                        ).also { _streamingText.value = it.text }
+                    } else {
+                        queen.executeStreamingChat(
+                            userPrompt = prompt,
+                            historyMessages = currentMessages,
+                            memories = memories.value,
+                            availableAgents = agents.value,
+                            manualModelOverride = _selectedModelOverride.value,
+                            manualAgentOverride = _selectedAgentOverride.value,
+                            attachedImage = attachment?.imageBitmap,
+                            attachedDocumentText = attachment?.documentText,
+                            onDelta = { accumulated, modelUsed, fallback ->
+                                _streamingText.value = accumulated
+                                _streamingStatus.value = if (fallback) "Fallback active: streaming from $modelUsed..." else "Streaming from $modelUsed..."
                             }
-                        }
-                    )
+                        )
+                    }
                 }
 
                 _lastTrace.value = result.trace
@@ -455,11 +463,9 @@ class AtlasViewModel(
                 )
 
                 // Update agent stats if a council agent was selected
-                agents.value.firstOrNull { it.name == result.trace.selectedAgent }?.let { ag ->
-                    repository.updateAgent(
-                        ag.id,
-                        mapOf("lastStatus" to "COMPLETED", "runCount" to (ag.runCount + 1L))
-                    )
+                val completedAgentNames = result.trace.selectedAgent.split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
+                agents.value.filter { it.name in completedAgentNames }.forEach { ag ->
+                    repository.updateAgent(ag.id, mapOf("lastStatus" to "COMPLETED", "runCount" to (ag.runCount + 1L)))
                 }
 
                 repository.appendAuditLog(
@@ -667,7 +673,8 @@ class AtlasViewModel(
                 _isListeningVoice.value = false
                 _statusBanner.value = msg
             },
-            onEnd = { _isListeningVoice.value = false }
+            onEnd = { _isListeningVoice.value = false },
+            onPartialResult = { partial -> _streamingStatus.value = "Listening: $partial" }
         )
     }
 
@@ -707,7 +714,7 @@ class AtlasViewModel(
                     privacy = privacy,
                     summary = content.trim().take(240),
                     expiresAtEpochMs = expiresAtEpochMs.coerceAtLeast(0L),
-                    fingerprint = MemoryIntelligence.fingerprint(content)
+                    fingerprint = MemoryIntelligence.fingerprint(content, projectId.trim(), agentId.trim())
                 )
             ).onSuccess {
                 _statusBanner.value = "Saved to Memory Universe."

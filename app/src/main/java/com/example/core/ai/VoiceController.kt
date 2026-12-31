@@ -3,6 +3,7 @@ package com.example.core.ai
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Build
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -42,6 +43,12 @@ class VoiceController(context: Context) {
         false
     }
 
+    fun isOnDeviceSpeechRecognitionAvailable(): Boolean = try {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext)
+    } catch (_: Exception) {
+        false
+    }
+
     fun setLanguage(tag: String) {
         if (ttsReady) {
             tts?.language = Locale.forLanguageTag(tag)
@@ -64,7 +71,8 @@ class VoiceController(context: Context) {
     fun startListening(
         onResult: (String) -> Unit,
         onError: (String) -> Unit,
-        onEnd: () -> Unit
+        onEnd: () -> Unit,
+        onPartialResult: (String) -> Unit = {}
     ) {
         if (!isSpeechRecognitionAvailable()) {
             onError("On-device speech recognition is unavailable on this device.")
@@ -73,7 +81,11 @@ class VoiceController(context: Context) {
         }
         try {
             stopListening()
-            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(appContext).apply {
+            speechRecognizer = if (isOnDeviceSpeechRecognitionAvailable()) {
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(appContext)
+            } else {
+                SpeechRecognizer.createSpeechRecognizer(appContext)
+            }.apply {
                 setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) = Unit
                     override fun onBeginningOfSpeech() = Unit
@@ -98,13 +110,16 @@ class VoiceController(context: Context) {
                         if (text.isNotBlank()) onResult(text) else onError("No speech detected.")
                         onEnd()
                     }
-                    override fun onPartialResults(partialResults: Bundle?) = Unit
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()?.takeIf { it.isNotBlank() }?.let(onPartialResult)
+                    }
                     override fun onEvent(eventType: Int, params: Bundle?) = Unit
                 })
             }
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             }
             speechRecognizer?.startListening(intent)

@@ -49,11 +49,11 @@ object MemoryIntelligence {
             ?.ifBlank { clean } ?: clean
         val title = memoryContent.take(80).trimEnd('.', ' ', ',')
         val summary = memoryContent.split(Regex("(?<=[.!?])\\s+")).firstOrNull().orEmpty().take(240).ifBlank { memoryContent.take(240) }
-        return Candidate(title, memoryContent.take(600), category, importance, listOf("auto", category.lowercase()), summary, fingerprint(memoryContent), expiry, projectId, agentId)
+        return Candidate(title, memoryContent.take(600), category, importance, listOf("auto", category.lowercase()), summary, fingerprint(memoryContent, projectId, agentId), expiry, projectId, agentId)
     }
 
-    fun fingerprint(text: String): String {
-        val normalized = normalize(text)
+    fun fingerprint(text: String, projectId: String = "", agentId: String = ""): String {
+        val normalized = "$projectId|$agentId|${normalize(text)}"
         val bytes = MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray(Charsets.UTF_8))
         return bytes.joinToString("") { "%02x".format(it) }
     }
@@ -73,6 +73,7 @@ object MemoryIntelligence {
         memories.asSequence()
             .filterNot { isExpired(it, nowEpochMs) }
             .filter { it.privacy == candidate.privacy }
+            .filter { it.projectId == candidate.projectId && it.agentId == candidate.agentId }
             .map { it to maxOf(if (candidate.fingerprint.isNotBlank() && candidate.fingerprint == it.fingerprint) 1.0 else 0.0, similarity(candidate.content, "${it.title} ${it.content}")) }
             .filter { it.second >= 0.82 }
             .maxByOrNull { it.second }?.first
@@ -87,7 +88,8 @@ object MemoryIntelligence {
         limit: Int = 5,
         agentId: String = "",
         projectId: String = "",
-        nowEpochMs: Long = System.currentTimeMillis()
+        nowEpochMs: Long = System.currentTimeMillis(),
+        allowCrossProject: Boolean = false
     ): List<MemoryRecord> {
         val terms = normalize(prompt).split(" ").filter { it.length >= 3 }.toSet()
         return memories.asSequence()
@@ -97,7 +99,7 @@ object MemoryIntelligence {
                 "AGENT_ONLY" -> agentId.isNotBlank() && memory.agentId == agentId
                 else -> false
             } }
-            .filter { memory -> projectId.isBlank() || memory.projectId.isBlank() || memory.projectId == projectId }
+            .filter { memory -> allowCrossProject || memory.projectId.isBlank() || (projectId.isNotBlank() && memory.projectId == projectId) }
             .map { memory ->
                 val haystack = normalize("${memory.title} ${memory.content} ${memory.summary} ${memory.tags.joinToString(" ")}")
                 val matches = terms.count { term -> haystack.split(" ").any { it == term || it.startsWith(term) } }

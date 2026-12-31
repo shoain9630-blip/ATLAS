@@ -3,6 +3,9 @@ package com.example.core.ai
 import android.graphics.Bitmap
 import android.util.Log
 import com.example.core.model.AgentDefinition
+import com.example.core.model.AgentTask
+import com.example.core.model.AgentTaskResult
+import com.example.core.model.AgentWorker
 import com.example.core.model.ChatMessage
 import com.example.core.model.DefaultCatalog
 import com.example.core.model.MemoryRecord
@@ -20,6 +23,9 @@ import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -216,7 +222,11 @@ class QueenOrchestrator {
         limit: Int = 5,
         agentId: String = "",
         projectId: String = ""
-    ): List<MemoryRecord> = MemoryIntelligence.retrieve(prompt, memories, limit, agentId, projectId)
+    ): List<MemoryRecord> {
+        val lower = prompt.lowercase()
+        val allowCrossProject = listOf("across projects", "cross-project", "cross project", "all projects").any { it in lower }
+        return MemoryIntelligence.retrieve(prompt, memories, limit, agentId, projectId, allowCrossProject = allowCrossProject)
+    }
 
     private fun buildSystemPrompt(
         route: QueenRouteDecision,
@@ -335,6 +345,171 @@ class QueenOrchestrator {
                 planSteps = route.planSteps,
                 verificationStatus = verification,
                 latencyMs = latency
+            )
+        )
+    }
+
+
+    /** Execute dependency-aware specialist tasks in bounded parallel waves. */
+    suspend fun executeAgentTasks(tasks: List<AgentTask>, worker: AgentWorker): List<AgentTaskResult> = coroutineScope {
+        if (tasks.isEmpty()) return@coroutineScope emptyList()
+        val ids = tasks.map { it.id }
+        if (ids.any { it.isBlank() } || ids.size != ids.toSet().size) {
+            return@coroutineScope tasks.map { AgentTaskResult(it.id, it.agentId, false, error = "Task IDs must be non-empty and unique.") }
+        }
+        val knownIds = ids.toSet()
+        val pending = LinkedHashMap<String, AgentTask>().apply { tasks.forEach { put(it.id, it) } }
+        val completed = linkedMapOf<String, AgentTaskResult>()
+        while (pending.isNotEmpty()) {
+            val missing = pending.values.filter { task -> task.dependencies.any { it !in knownIds } }
+            missing.forEach { task ->
+                completed[task.id] = AgentTaskResult(task.id, task.agentId, false, error = "A required dependency does not exist.")
+                pending.remove(task.id)
+            }
+            val blocked = pending.values.filter { task -> task.dependencies.any { completed[it]?.success == false } }
+            blocked.forEach { task ->
+                completed[task.id] = AgentTaskResult(task.id, task.agentId, false, error = "Blocked because a dependency failed.")
+                pending.remove(task.id)
+            }
+            if (pending.isEmpty()) break
+            val ready = pending.values.filter { task -> task.dependencies.all { completed[it]?.success == true } }
+            if (ready.isEmpty()) {
+                pending.values.forEach { task -> completed[task.id] = AgentTaskResult(task.id, task.agentId, false, error = "Dependency cycle or unresolved dependency detected.") }
+                pending.clear()
+                break
+            }
+            val batch = ready.take(3)
+            val results = batch.map { task -> async {
+                val started = System.currentTimeMillis()
+                try {
+                    val result = worker.execute(task)
+                    result.copy(taskId = task.id, agentId = task.agentId,
+                        latencyMs = result.latencyMs.takeIf { it > 0L } ?: (System.currentTimeMillis() - started))
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    AgentTaskResult(task.id, task.agentId, false, error = e.localizedMessage ?: "Agent task failed.", latencyMs = System.currentTimeMillis() - started)
+                }
+            } }.awaitAll()
+            results.forEach { completed[it.taskId] = it }
+            batch.forEach { pending.remove(it.id) }
+        }
+        tasks.map { completed[it.id] ?: AgentTaskResult(it.id, it.agentId, false, error = "Task was not executed.") }
+    }
+
+    fun createModelAgentWorker(agents: List<AgentDefinition>, memories: List<MemoryRecord>, projectId: String = ""): AgentWorker = AgentWorker { task ->
+        val started = System.currentTimeMillis()
+        val agent = agents.firstOrNull { it.enabled && (it.id == task.agentId || it.name == task.agentId) }
+            ?: throw IllegalArgumentException("Agent '${task.agentId}' is unavailable or disabled.")
+        val modelName = agent.preferredModel.takeIf {
+            it == DefaultCatalog.MODEL_GEMINI_HYDROGEN || it == DefaultCatalog.MODEL_GEMINI_FLASH || it == DefaultCatalog.MODEL_GEMINI_FLASH_LITE
+        } ?: DefaultCatalog.MODEL_GEMINI_HYDROGEN
+        val context = MemoryIntelligence.retrieve(task.prompt, memories, 4, agent.id, projectId)
+            .joinToString("\n") { "- ${it.summary.ifBlank { it.content }.take(240)}" }
+        val system = """$defaultSystemInstruction
+You are ${agent.name}, an ATLAS CORE specialist.
+Role: ${agent.roleDescription}
+Work only on the assigned task. State assumptions and uncertainty. Never claim tests, tool calls or external verification that did not happen.""".trimIndent()
+        val prompt = buildString {
+            appendLine("Task: ${task.title}")
+            appendLine(task.prompt.take(10000))
+            if (context.isNotBlank()) { appendLine("Relevant permitted memory:"); appendLine(context) }
+        }
+        val output = withTimeout(FALLBACK_TIMEOUT_MS) {
+            buildModel(modelName, thinkingLevelFor(modelName), system).generateContent(prompt).text.orEmpty()
+        }
+        if (output.isBlank()) throw IllegalStateException("Agent '${agent.name}' returned an empty result.")
+        AgentTaskResult(task.id, task.agentId, true, output, latencyMs = System.currentTimeMillis() - started)
+    }
+
+    private fun selectCouncilAgents(route: QueenRouteDecision, agents: List<AgentDefinition>): List<AgentDefinition> {
+        val hints = when (route.intent) {
+            "SOFTWARE_ENGINEERING" -> listOf("DEVELOPMENT", "ANDROID", "DEBUG", "CODE", "ARCHITECT", "QA")
+            "SECURITY_AUDIT" -> listOf("SECURITY", "AUDIT", "GUARDIAN", "DEVELOPMENT")
+            "RESEARCH_ANALYSIS" -> listOf("RESEARCH", "ANALYSIS", "KNOWLEDGE", "INTELLIGENCE")
+            "CREATIVE_DIRECTION", "VISUAL_DESIGN" -> listOf("CREATIVE", "DESIGN", "MEDIA", "VIDEO")
+            "GITHUB_OPERATIONS", "TERMINAL_OPERATIONS" -> listOf("OPERATIONS", "DEVELOPMENT", "SECURITY", "GITHUB")
+            else -> listOf("INTELLIGENCE", "REASONING", "PLANNING", "ARCHITECT")
+        }
+        val enabled = agents.filter { it.enabled }
+        val matching = enabled.filter { agent ->
+            val descriptor = "${agent.name} ${agent.category} ${agent.roleDescription}".uppercase()
+            hints.any { it in descriptor }
+        }.sortedByDescending { it.priority }
+        return (listOfNotNull(route.selectedAgent) + matching + enabled.sortedByDescending { it.priority })
+            .distinctBy { it.id.ifBlank { it.name } }.take(3)
+    }
+
+    suspend fun executeCouncilChat(
+        userPrompt: String,
+        historyMessages: List<ChatMessage>,
+        memories: List<MemoryRecord>,
+        availableAgents: List<AgentDefinition>,
+        onProgress: (String) -> Unit = {}
+    ): QueenOrchestrationResult {
+        val started = System.currentTimeMillis()
+        val route = classifyAndRoute(userPrompt, null, null, availableAgents)
+        val council = selectCouncilAgents(route, availableAgents)
+        suspend fun singleAgentFallback(): QueenOrchestrationResult = executeStreamingChat(
+            userPrompt = userPrompt, historyMessages = historyMessages, memories = memories,
+            availableAgents = availableAgents, manualModelOverride = null, manualAgentOverride = route.agentName,
+            attachedImage = null, attachedDocumentText = null,
+            onDelta = { _, model, fallback -> onProgress(if (fallback) "Single-agent fallback active: $model" else "Single-agent execution: $model") }
+        )
+        if (council.size < 2) return singleAgentFallback()
+        onProgress("QUEEN coordinating ${council.size} specialists...")
+        val history = historyMessages.takeLast(6).joinToString("\n") { "${it.role}: ${it.content.take(1200)}" }
+        val tasks = council.mapIndexed { index, agent ->
+            val agentKey = agent.id.ifBlank { agent.name }
+            AgentTask(
+                id = "council-${index + 1}-$agentKey", agentId = agentKey,
+                title = "${agent.name} independent analysis",
+                prompt = buildString {
+                    appendLine("Mission: $userPrompt")
+                    if (history.isNotBlank()) appendLine("Recent conversation context:\n$history")
+                    appendLine("Your specialist role: ${agent.roleDescription}")
+                    appendLine("Return findings, concrete recommendations, risks, assumptions and unresolved questions. Do not assume another agent's conclusion.")
+                }
+            )
+        }
+        val results = executeAgentTasks(tasks, createModelAgentWorker(availableAgents, memories))
+        val successful = results.filter { it.success }
+        if (successful.size < 2) {
+            onProgress("Council returned fewer than two successful results; using single-agent fallback...")
+            return singleAgentFallback()
+        }
+        val findings = successful.joinToString("\n\n") { result ->
+            val name = council.firstOrNull { it.id == result.agentId || it.name == result.agentId }?.name ?: result.agentId
+            "### $name\n${result.output.take(4500)}"
+        }
+        val synthesisPrompt = """User request:
+$userPrompt
+
+Independent specialist findings:
+$findings
+
+Synthesize one coherent answer. Reconcile disagreements explicitly, distinguish evidence from assumptions, identify remaining uncertainty, and do not claim independent verification unless actual tests or evidence were provided.""".trimIndent()
+        val synthesized = try {
+            withTimeout(FALLBACK_TIMEOUT_MS) {
+                buildModel(DefaultCatalog.MODEL_GEMINI_HYDROGEN, thinkingLevelFor(DefaultCatalog.MODEL_GEMINI_HYDROGEN), defaultSystemInstruction)
+                    .generateContent(synthesisPrompt).text.orEmpty()
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            onProgress("Council synthesis failed; using single-agent fallback...")
+            return singleAgentFallback()
+        }
+        if (synthesized.isBlank()) return singleAgentFallback()
+        val names = successful.joinToString(", ") { result -> council.firstOrNull { it.id == result.agentId || it.name == result.agentId }?.name ?: result.agentId }
+        val failed = results.filterNot { it.success }.joinToString(", ") { it.agentId }
+        return QueenOrchestrationResult(
+            text = synthesized,
+            trace = QueenExecutionTrace(
+                intent = route.intent, complexity = "HIGH", selectedModel = DefaultCatalog.MODEL_GEMINI_HYDROGEN,
+                selectedAgent = names, fallbackUsed = failed.isNotBlank(),
+                fallbackReason = if (failed.isBlank()) "" else "Agent tasks failed: $failed",
+                planSteps = listOf("Selected ${council.size} specialists", "Executed ${successful.size} independent agent tasks", "Synthesized findings; external verification remains separate"),
+                verificationStatus = "COUNCIL_SYNTHESIZED_NOT_INDEPENDENTLY_VERIFIED",
+                latencyMs = System.currentTimeMillis() - started
             )
         )
     }

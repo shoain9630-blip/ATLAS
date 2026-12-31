@@ -185,6 +185,27 @@ data class AgentDefinition(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+data class AgentTask(
+    val id: String,
+    val agentId: String,
+    val title: String,
+    val prompt: String,
+    val dependencies: List<String> = emptyList()
+)
+
+data class AgentTaskResult(
+    val taskId: String,
+    val agentId: String,
+    val success: Boolean,
+    val output: String = "",
+    val error: String = "",
+    val latencyMs: Long = 0L
+)
+
+fun interface AgentWorker {
+    suspend fun execute(task: AgentTask): AgentTaskResult
+}
+
 @Keep
 @IgnoreExtraProperties
 data class ProviderConfig(

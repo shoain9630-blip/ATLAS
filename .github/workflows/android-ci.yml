@@ -11,7 +11,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: android-ci-${{ github.ref }}
+  # Keep each commit's verification independent; rapid feature-branch pushes must not cancel builds.
+  group: android-ci-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: true
 
 jobs:

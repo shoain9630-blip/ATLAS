@@ -90,6 +90,8 @@ class ToolRuntimeCoordinator(
         registry, RiskBasedToolPermissionPolicy(), SharedPreferencesToolApprovalStore(context), audit
     )
     private val executionContext = ToolExecutionContext(userId, workspaceRoot)
+    private val _tools = MutableStateFlow<List<ToolDefinition>>(emptyList())
+    val tools: StateFlow<List<ToolDefinition>> = _tools.asStateFlow()
     private val _pendingApprovals = MutableStateFlow<List<PendingToolApproval>>(emptyList())
     val pendingApprovals: StateFlow<List<PendingToolApproval>> = _pendingApprovals.asStateFlow()
     private val _history = MutableStateFlow(audit.snapshot())
@@ -98,6 +100,7 @@ class ToolRuntimeCoordinator(
     init {
         require(userId.isNotBlank()) { "Authenticated user is required for the tool runtime." }
         WorkspaceTools.register(registry).getOrThrow()
+        _tools.value = registry.discover()
         registry.discover().forEach(::connectToolToQueen)
     }
 
@@ -107,7 +110,10 @@ class ToolRuntimeCoordinator(
     fun registerCustomTool(definition: ToolDefinition, executor: ToolExecutor): Result<Unit> {
         val custom = definition.copy(custom = true)
         val result = registry.replaceCustom(custom, executor)
-        if (result.isSuccess) connectToolToQueen(custom)
+        if (result.isSuccess) {
+            connectToolToQueen(custom)
+            _tools.value = registry.discover()
+        }
         return result
     }
 
@@ -118,6 +124,8 @@ class ToolRuntimeCoordinator(
         if (RiskBasedToolPermissionPolicy().permissionFor(definition, request) == ToolPermission.REQUIRE_APPROVAL) {
             val pending = PendingToolApproval(UUID.randomUUID().toString(), request, definition.name, System.currentTimeMillis())
             _pendingApprovals.value = _pendingApprovals.value + pending
+            audit.record("AWAITING_APPROVAL", pending.id, toolId, "Approval requested for " + definition.name)
+            refreshHistory()
             return ToolExecutionResult(pending.id, toolId, false, "", false, "Approval requested. Execution has not started.")
         }
         val result = engine.execute(executionContext, request)

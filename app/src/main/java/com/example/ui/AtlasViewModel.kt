@@ -29,6 +29,10 @@ import com.example.core.security.GuardianVault
 import com.example.core.tools.AtlasTerminalEngine
 import com.example.core.tools.GitHubAccountInfo
 import com.example.core.tools.GitHubService
+import com.example.core.tools.ToolDefinition
+import com.example.core.tools.PendingToolApproval
+import com.example.core.tools.ToolExecutionAuditRecord
+import com.example.core.tools.ToolRuntimeCoordinator
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -81,6 +85,10 @@ class AtlasViewModel(
     private val modelCenterRuntime = ModelCenterRuntime()
     val terminalEngine = AtlasTerminalEngine(prefs.workspaceRoot)
     private val terminalSessionStore = TerminalSessionStore(context)
+    private val toolRuntime = ToolRuntimeCoordinator(context, queen, prefs.workspaceRoot, userId)
+    val registeredTools: StateFlow<List<ToolDefinition>> = toolRuntime.tools
+    val pendingToolApprovals: StateFlow<List<PendingToolApproval>> = toolRuntime.pendingApprovals
+    val toolExecutionHistory: StateFlow<List<ToolExecutionAuditRecord>> = toolRuntime.history
     private val _terminalSessions = MutableStateFlow<List<TerminalSessionRecord>>(emptyList())
     val terminalSessions: StateFlow<List<TerminalSessionRecord>> = _terminalSessions.asStateFlow()
     private val _activeTerminalSessionId = MutableStateFlow("")
@@ -581,6 +589,24 @@ class AtlasViewModel(
                     error = if (result.entry.isError) result.entry.output else "")
             }
         })
+    }
+
+    fun submitToolRequest(toolId: String, arguments: Map<String, String>) = viewModelScope.launch {
+        val result = toolRuntime.submit(toolId, arguments)
+        _statusBanner.value = if (result.success && result.verified) "Tool " + result.toolId + " completed and returned a verifiable result." else result.error ?: "Tool request submitted."
+    }
+
+    fun approveToolRequest(requestId: String) = viewModelScope.launch {
+        val result = toolRuntime.approve(requestId)
+        _statusBanner.value = when {
+            result == null -> "Approval request is no longer available."
+            result.success && result.verified -> "Approved tool " + result.toolId + " executed successfully."
+            else -> result.error ?: "Approved tool execution failed."
+        }
+    }
+
+    fun denyToolRequest(requestId: String) = viewModelScope.launch {
+        _statusBanner.value = if (toolRuntime.deny(requestId)) "Tool request denied; no action was executed." else "Approval request is no longer available."
     }
 
     fun executeTerminalTool(command: String, approvalGranted: Boolean = false): Job = viewModelScope.launch {

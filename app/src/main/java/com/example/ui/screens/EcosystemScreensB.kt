@@ -429,6 +429,44 @@ fun MediaStudioScreen(viewModel: AtlasViewModel) {
 }
 
 @Composable
+private fun ToolRuntimePanel(viewModel: AtlasViewModel) {
+    val tools by viewModel.registeredTools.collectAsStateWithLifecycle()
+    val pending by viewModel.pendingToolApprovals.collectAsStateWithLifecycle()
+    val history by viewModel.toolExecutionHistory.collectAsStateWithLifecycle()
+    var path by remember { mutableStateOf(".") }
+    var content by remember { mutableStateOf("") }
+    AtlasCard {
+        Text("QUEEN Tool Registry", style = MaterialTheme.typography.titleMedium)
+        Text(tools.size.toString() + " allowlisted tools • writes and destructive actions require approval", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(tools.joinToString("  •  ") { it.id }, style = MaterialTheme.typography.bodySmall)
+        OutlinedTextField(value = path, onValueChange = { path = it }, label = { Text("Workspace path") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = content, onValueChange = { content = it }, label = { Text("Content for workspace.write") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick = { viewModel.submitToolRequest("workspace.list", mapOf("path" to ".")) }) { Text("List") }
+            OutlinedButton(onClick = { viewModel.submitToolRequest("workspace.read", mapOf("path" to path)) }, enabled = path.isNotBlank()) { Text("Read") }
+            OutlinedButton(onClick = { viewModel.submitToolRequest("workspace.write", mapOf("path" to path, "content" to content)) }, enabled = path.isNotBlank() && content.isNotEmpty()) { Text("Write") }
+            OutlinedButton(onClick = { viewModel.submitToolRequest("workspace.delete", mapOf("path" to path)) }, enabled = path.isNotBlank()) { Text("Delete") }
+        }
+        if (pending.isNotEmpty()) {
+            Text("Approval required", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+            pending.forEach { request ->
+                Text(request.toolName + " • " + request.request.arguments["path"].orEmpty(), style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { viewModel.approveToolRequest(request.id) }) { Text("Approve & run") }
+                    TextButton(onClick = { viewModel.denyToolRequest(request.id) }) { Text("Deny") }
+                }
+            }
+        }
+        if (history.isNotEmpty()) {
+            Text("Recent execution / audit events", style = MaterialTheme.typography.titleSmall)
+            history.take(4).forEach { entry ->
+                Text(entry.event + " • " + entry.toolId + " • " + entry.detail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
 fun AutomationEngineScreen(viewModel: AtlasViewModel) {
     BackHandler { viewModel.navigateTo(AtlasDestination.HOME) }
     val workflows by viewModel.automations.collectAsStateWithLifecycle()
@@ -441,6 +479,7 @@ fun AutomationEngineScreen(viewModel: AtlasViewModel) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(vertical = 8.dp)
         )
+        ToolRuntimePanel(viewModel)
         Button(onClick = { showCreate = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
             Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))

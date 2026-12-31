@@ -73,13 +73,16 @@ class AgentCouncilRegistry {
         require(profile.id.isNotBlank() && profile.name.isNotBlank())
         require(profile.version > 0)
         val current = profiles[profile.id]
-        if (current != null && profile.version < current.version) return@withLock false
-        if (current == profile) return@withLock false
-        if (current == null || profile.version > current.version) {
-            history.computeIfAbsent(profile.id) { mutableListOf() }.add(profile)
-        }
+        if (current != null && profile.version <= current.version) return@withLock false
+        history.computeIfAbsent(profile.id) { mutableListOf() }.add(profile)
         profiles[profile.id] = profile
         true
+    }
+
+    fun setEnabled(id: String, enabled: Boolean): Boolean {
+        val current = profiles[id] ?: return false
+        profiles[id] = current.copy(enabled = enabled)
+        return true
     }
 
     fun resolve(id: String): AgentRegistryProfile? = profiles[id]

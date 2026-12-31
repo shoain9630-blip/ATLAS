@@ -223,16 +223,21 @@ class AtlasViewModel(
         viewModelScope.launch {
             agents.collect { profiles ->
                 profiles.forEach { agent ->
-                    queen.executionRuntime.councilEngine.registry.register(
-                        AgentRegistryProfile(
-                            id = agent.id,
-                            name = agent.name,
-                            description = agent.roleDescription,
-                            version = 1,
-                            published = !agent.customAgent,
-                            enabled = agent.enabled
+                    val registry = queen.executionRuntime.councilEngine.registry
+                    if (registry.resolve(agent.id) == null) {
+                        registry.register(
+                            AgentRegistryProfile(
+                                id = agent.id,
+                                name = agent.name,
+                                description = agent.roleDescription,
+                                version = 1,
+                                published = !agent.customAgent,
+                                enabled = agent.enabled
+                            )
                         )
-                    )
+                    } else {
+                        registry.setEnabled(agent.id, agent.enabled)
+                    }
                 }
             }
         }

@@ -578,7 +578,7 @@ class AtlasViewModel(
                 assigned = if (agArr != null) {
                     (0 until agArr.length()).map { agArr.optString(it) }.take(5)
                 } else listOf("QUEEN AI", "Planning Agent")
-                status = MissionStatus.ACTIVE.name
+                status = MissionStatus.QUEUED.name
             } else {
                 stepsText = "Planning error: ${planResult.exceptionOrNull()?.localizedMessage}"
                 assigned = listOf("QUEEN AI")
@@ -593,10 +593,15 @@ class AtlasViewModel(
                     status = status,
                     assignedAgents = assigned,
                     stepsSummary = stepsText,
-                    progress = if (status == MissionStatus.ACTIVE.name) 20L else 0L
+                    // Planning creates a queued mission; no task executor has run any step yet.
+                    progress = 0L
                 )
             )
-            _statusBanner.value = if (status == MissionStatus.ACTIVE.name) "Mission planned & active." else "Mission created with planning error."
+            _statusBanner.value = if (status == MissionStatus.QUEUED.name) {
+                "Mission planned and queued; execution has not started."
+            } else {
+                "Mission created with planning error."
+            }
         }
     }
 

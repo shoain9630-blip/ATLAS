@@ -115,6 +115,13 @@ class QueenOrchestrator {
         )
     }
 
+    /** A successful model response is not independent factual or task verification. */
+    fun verificationStatusForResponse(response: String, fallbackUsed: Boolean, modelUsed: String): String {
+        if (response.isBlank()) return "FAILED_EMPTY_RESPONSE"
+        val status = "RESPONSE_RECEIVED_UNVERIFIED"
+        return if (fallbackUsed) "$status (FALLBACK: $modelUsed)" else status
+    }
+
     fun isTransientFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) return true
         if (e is ServerException) {
@@ -329,7 +336,7 @@ class QueenOrchestrator {
         }
 
         val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-        val verification = if (fallbackUsed) "VERIFIED (FALLBACK: $finalModelUsed)" else "VERIFIED"
+        val verification = verificationStatusForResponse(finalText, fallbackUsed, finalModelUsed)
         return QueenOrchestrationResult(
             text = finalText,
             trace = QueenExecutionTrace(

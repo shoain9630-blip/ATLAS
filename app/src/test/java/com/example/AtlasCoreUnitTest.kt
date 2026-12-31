@@ -45,6 +45,23 @@ class AtlasCoreUnitTest {
     }
 
     @Test
+    fun queenOrchestrator_doesNotConfuseModelResponseWithIndependentVerification() {
+        val queen = QueenOrchestrator()
+        assertEquals(
+            "RESPONSE_RECEIVED_UNVERIFIED",
+            queen.verificationStatusForResponse("A non-empty answer", false, "model-a")
+        )
+        assertEquals(
+            "RESPONSE_RECEIVED_UNVERIFIED (FALLBACK: model-b)",
+            queen.verificationStatusForResponse("Fallback answer", true, "model-b")
+        )
+        assertEquals(
+            "FAILED_EMPTY_RESPONSE",
+            queen.verificationStatusForResponse("  ", false, "model-a")
+        )
+    }
+
+    @Test
     fun queenOrchestrator_ranksRelevantMemoriesFirst() {
         val queen = QueenOrchestrator()
         val memories = listOf(

@@ -102,7 +102,7 @@ class TerminalSessionStore(context: Context) {
                         .put("output", entry.output)
                         .put("isError", entry.isError)
                         .put("workingDir", entry.workingDir)
-                        .put("timestamp", entry.timestamp)
+                        .put("timestamp", entry.timestampMs)
                 )
             }
             item.put("history", history)

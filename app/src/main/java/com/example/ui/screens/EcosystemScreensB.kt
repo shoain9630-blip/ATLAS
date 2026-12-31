@@ -132,6 +132,9 @@ fun MemoryUniverseScreen(viewModel: AtlasViewModel) {
                     OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title") }, singleLine = true)
                     OutlinedTextField(value = content, onValueChange = { content = it }, label = { Text("Content (no secrets/keys)") }, minLines = 3)
                     OutlinedTextField(value = tags, onValueChange = { tags = it }, label = { Text("Tags (comma separated)") }, singleLine = true)
+                    Text("Importance: $importance / 10", style = MaterialTheme.typography.labelMedium)
+                    Slider(value = importance.toFloat(), onValueChange = { importance = it.toInt().coerceIn(1, 10) },
+                        valueRange = 1f..10f, steps = 8)
                     Text("Memory category", style = MaterialTheme.typography.labelMedium)
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         MemoryCategory.entries.forEach { option -> FilterChip(selected = cat == option, onClick = { cat = option }, label = { Text(option.label) }) }

@@ -414,7 +414,7 @@ class AtlasFirestoreRepository(private val db: FirebaseFirestore) {
                 "content" to memory.content.trim().take(8000),
                 "tags" to memory.tags.take(10),
                 "importance" to memory.importance.coerceIn(1L, 10L),
-                "sourceChatId" to memory.sourceChatId.take(128).ifBlank { null },
+                "sourceChatId" to memory.sourceChatId.take(128),
                 "relationLinks" to memory.relationLinks.take(10),
                 "projectId" to memory.projectId.take(128),
                 "agentId" to memory.agentId.take(128),
@@ -456,7 +456,7 @@ class AtlasFirestoreRepository(private val db: FirebaseFirestore) {
                 "expiresAtEpochMs" to memory.expiresAtEpochMs.coerceAtLeast(0L),
                 "fingerprint" to memory.fingerprint.take(64),
                 "updatedAt" to FieldValue.serverTimestamp()
-            ).filterValues { it != null }
+            )
             ref.update(updates).await()
             Result.success(Unit)
         } catch (e: CancellationException) { throw e }

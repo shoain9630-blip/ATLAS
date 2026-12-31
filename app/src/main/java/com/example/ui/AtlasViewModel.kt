@@ -109,6 +109,9 @@ class AtlasViewModel(
     val memories: StateFlow<List<MemoryRecord>> = safeListState(repository.observeMemories())
     val missions: StateFlow<List<MissionRecord>> = safeListState(repository.observeMissions())
     val agents: StateFlow<List<AgentDefinition>> = safeListState(repository.observeAgents())
+    val councilTasks: StateFlow<List<AgentTaskRecord>> = safeListState(repository.observeAgentTasks())
+    val councilMessages: StateFlow<List<AgentMessageRecord>> = safeListState(repository.observeAgentMessages())
+    val councilMemories: StateFlow<List<AgentMemoryRecord>> = safeListState(repository.observeAgentMemories())
     val providers: StateFlow<List<ProviderConfig>> = safeListState(repository.observeProviders())
     val automations: StateFlow<List<AutomationWorkflow>> = safeListState(repository.observeAutomations())
     val projects: StateFlow<List<ProjectRecord>> = safeListState(repository.observeProjects())
@@ -803,6 +806,155 @@ class AtlasViewModel(
 
     fun deleteMission(id: String) {
         viewModelScope.launch { repository.deleteDoc("missions", id) }
+    }
+
+    // --- Agent Council orchestration ---
+    fun delegateCouncilTask(agent: AgentDefinition, title: String, description: String, priority: Long = 5L) {
+        val cleanTitle = title.trim().take(200)
+        val cleanDescription = description.trim().take(5000)
+        if (!agent.enabled || cleanTitle.isBlank() || cleanDescription.isBlank()) {
+            _statusBanner.value = "Choose an enabled specialist and provide a task title and description."
+            return
+        }
+        viewModelScope.launch {
+            val record = AgentTaskRecord(
+                id = "task_" + java.util.UUID.randomUUID().toString().replace("-", "").take(16),
+                userId = userId,
+                title = cleanTitle,
+                description = cleanDescription,
+                agentId = agent.id,
+                status = "QUEUED",
+                priority = priority.coerceIn(1L, 10L),
+                ownerId = "QUEEN"
+            )
+            repository.saveAgentTask(record).onSuccess {
+                repository.saveAgentMessage(AgentMessageRecord(
+                    userId = userId, taskId = it, fromAgentId = "QUEEN", toAgentId = agent.id,
+                    body = "Task delegated: $cleanTitle", messageType = "DELEGATION"
+                ))
+                _statusBanner.value = "Task assigned to ${agent.name} and saved to the Council queue."
+            }.onFailure { _statusBanner.value = "Task delegation failed: ${it.localizedMessage}" }
+        }
+    }
+
+    fun runQueuedCouncilTasks() {
+        viewModelScope.launch {
+            val queued = councilTasks.value.filter { it.status == "QUEUED" }.take(20)
+            if (queued.isEmpty()) {
+                _statusBanner.value = "No queued Council tasks."
+                return@launch
+            }
+            val taskSpecs = queued.map { record ->
+                CouncilMissionTask(
+                    id = record.id, agentId = record.agentId, title = record.title,
+                    prompt = record.description, priority = record.priority.toInt(),
+                    ownerId = record.ownerId.ifBlank { "QUEEN" },
+                    dependencies = record.dependencies.toSet(), resourceKeys = record.resourceKeys.toSet()
+                )
+            }
+            queued.forEach { repository.updateAgentTask(it.id, mapOf("status" to "RUNNING", "attempt" to (it.attempt + 1L))) }
+            _statusBanner.value = "QUEEN dispatched ${queued.size} specialist task(s)."
+            try {
+                val outcomes = queen.executeCouncilMission(
+                    taskSpecs,
+                    worker = CouncilTaskWorker { task, memory, sendMessage ->
+                        val specialist = agents.value.firstOrNull { it.id == task.agentId && it.enabled }
+                            ?: throw IllegalStateException("Assigned specialist is not enabled or registered.")
+                        val priorMemory = councilMemories.value.filter { it.agentId == specialist.id }.take(8)
+                            .joinToString("
+") { "${it.memoryKey}: ${it.content.take(500)}" }
+                        val prompt = buildString {
+                            append("Council task: ").append(task.title).append("
+")
+                            append(task.prompt)
+                            if (priorMemory.isNotBlank()) append("
+
+Private memory for this specialist only:
+").append(priorMemory)
+                            memory.get("last_task_summary")?.let { append("
+
+Previous private task note: ").append(it.take(1000)) }
+                            append("
+
+Return the deliverable, assumptions, evidence and any unresolved uncertainty.")
+                        }
+                        val response = queen.executeStreamingChat(
+                            userPrompt = prompt,
+                            historyMessages = emptyList(),
+                            memories = emptyList(),
+                            availableAgents = agents.value,
+                            manualModelOverride = specialist.preferredModel,
+                            manualAgentOverride = specialist.name,
+                            attachedImage = null,
+                            attachedDocumentText = null,
+                            onDelta = { _, _, _ -> }
+                        )
+                        memory.put("last_task_summary", response.text.take(2000))
+                        repository.saveAgentMemory(AgentMemoryRecord(
+                            userId = userId, agentId = specialist.id,
+                            memoryKey = "last_task_summary", content = response.text.take(2000)
+                        ))
+                        sendMessage("QUEEN", "Specialist result ready for review: ${response.text.take(1200)}")
+                        response.text
+                    },
+                    verifier = CouncilResultVerifier { task, output ->
+                        val verifier = agents.value.firstOrNull { it.name == "Verification Agent" && it.enabled }
+                        val reviewPrompt = "Review this specialist deliverable against its task. Return exactly PASS on the first line only if it is complete, internally consistent, addresses the request, and contains no unsupported claim presented as fact. Otherwise return REVISE on the first line and concise reasons.
+TASK: ${task.title}
+REQUIREMENTS: ${task.prompt}
+DELIVERABLE:
+${output.take(9000)}"
+                        val review = queen.executeStreamingChat(
+                            userPrompt = reviewPrompt,
+                            historyMessages = emptyList(),
+                            memories = emptyList(),
+                            availableAgents = agents.value,
+                            manualModelOverride = verifier?.preferredModel ?: DefaultCatalog.MODEL_GEMINI_FLASH_LITE,
+                            manualAgentOverride = verifier?.name ?: "Verification Agent",
+                            attachedImage = null,
+                            attachedDocumentText = null,
+                            onDelta = { _, _, _ -> }
+                        ).text
+                        val firstLine = review.lineSequence().firstOrNull().orEmpty().trim()
+                        CouncilVerificationResult(firstLine.equals("PASS", ignoreCase = true), review.take(1800))
+                    }
+                )
+                outcomes.forEach { outcome ->
+                    val status = when (outcome.status) {
+                        CouncilTaskStatus.VERIFIED -> "VERIFIED"
+                        CouncilTaskStatus.NEEDS_REVIEW -> "NEEDS_REVIEW"
+                        CouncilTaskStatus.FAILED -> "FAILED"
+                        CouncilTaskStatus.BLOCKED -> "BLOCKED"
+                    }
+                    repository.updateAgentTask(outcome.taskId, mapOf(
+                        "status" to status,
+                        "result" to outcome.output,
+                        "verificationStatus" to status,
+                        "verificationSummary" to outcome.verificationSummary.ifBlank { outcome.error },
+                        "latencyMs" to outcome.latencyMs
+                    ))
+                    repository.saveAgentMessage(AgentMessageRecord(
+                        userId = userId, taskId = outcome.taskId, fromAgentId = outcome.agentId,
+                        toAgentId = "QUEEN", body = outcome.verificationSummary.ifBlank { outcome.error.ifBlank { outcome.output.take(1200) } },
+                        messageType = "RESULT"
+                    ))
+                    agents.value.firstOrNull { it.id == outcome.agentId }?.let { agent ->
+                        repository.updateAgent(agent.id, mapOf("runCount" to (agent.runCount + 1L), "lastStatus" to status))
+                    }
+                    repository.appendAuditLog("AGENT", if (status == "VERIFIED") "INFO" else "WARN",
+                        "Council task ${status.lowercase()}", "Task: ${outcome.taskId} • Agent: ${outcome.agentId} • ${outcome.latencyMs}ms", status)
+                }
+                val passed = outcomes.count { it.status == CouncilTaskStatus.VERIFIED }
+                _statusBanner.value = "Council run finished: $passed/${outcomes.size} tasks passed independent AI review."
+            } catch (error: Exception) {
+                queued.forEach { record ->
+                    if (councilTasks.value.firstOrNull { it.id == record.id }?.status == "RUNNING") {
+                        repository.updateAgentTask(record.id, mapOf("status" to "FAILED", "verificationStatus" to "EXECUTION_ERROR", "verificationSummary" to (error.message ?: "Execution failed").take(1800)))
+                    }
+                }
+                _statusBanner.value = "Council execution failed: ${error.localizedMessage ?: "unknown error"}"
+            }
+        }
     }
 
     // --- Agents ---

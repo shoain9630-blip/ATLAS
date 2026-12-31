@@ -256,7 +256,13 @@ fun MissionControlScreen(viewModel: AtlasViewModel) {
 fun AgentCouncilScreen(viewModel: AtlasViewModel) {
     BackHandler { viewModel.navigateTo(AtlasDestination.HOME) }
     val agents by viewModel.agents.collectAsStateWithLifecycle()
+    val councilTasks by viewModel.councilTasks.collectAsStateWithLifecycle()
+    val councilMessages by viewModel.councilMessages.collectAsStateWithLifecycle()
     var selectedCat by remember { mutableStateOf("ALL") }
+    var taskTitle by remember { mutableStateOf("") }
+    var taskDescription by remember { mutableStateOf("") }
+    var selectedAgentId by remember(agents) { mutableStateOf(agents.firstOrNull { it.enabled }?.id.orEmpty()) }
+    var taskPriority by remember { mutableStateOf(7L) }
     var showCreate by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     var role by remember { mutableStateOf("") }
@@ -274,6 +280,78 @@ fun AgentCouncilScreen(viewModel: AtlasViewModel) {
         ) {
             listOf("ALL", "INTELLIGENCE", "DEVELOPMENT", "CREATIVE", "OPERATIONS").forEach { c ->
                 FilterChip(selected = selectedCat == c, onClick = { selectedCat = c }, label = { Text(c) })
+            }
+        }
+        AtlasCard {
+            Text("100-role logical workforce", style = MaterialTheme.typography.titleMedium)
+            Text("${agents.size}/100 registered • ${agents.count { it.enabled }} enabled • ${agents.count { it.customAgent }} custom", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Queued", style = MaterialTheme.typography.labelSmall)
+                    Text(councilTasks.count { it.status == "QUEUED" }.toString(), style = MaterialTheme.typography.titleLarge)
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Running", style = MaterialTheme.typography.labelSmall)
+                    Text(councilTasks.count { it.status == "RUNNING" }.toString(), style = MaterialTheme.typography.titleLarge)
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Verified", style = MaterialTheme.typography.labelSmall)
+                    Text(councilTasks.count { it.status == "VERIFIED" }.toString(), style = MaterialTheme.typography.titleLarge)
+                }
+            }
+            OutlinedTextField(value = taskTitle, onValueChange = { taskTitle = it }, label = { Text("Task title") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            OutlinedTextField(value = taskDescription, onValueChange = { taskDescription = it }, label = { Text("Task requirements") }, modifier = Modifier.fillMaxWidth(), minLines = 3)
+            var agentMenu by remember { mutableStateOf(false) }
+            ExposedDropdownMenuBox(expanded = agentMenu, onExpandedChange = { agentMenu = !agentMenu }) {
+                OutlinedTextField(
+                    value = agents.firstOrNull { it.id == selectedAgentId }?.name ?: "Choose specialist",
+                    onValueChange = {}, readOnly = true, label = { Text("Assigned specialist") },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = agentMenu) },
+                    modifier = Modifier.menuAnchor().fillMaxWidth()
+                )
+                ExposedDropdownMenu(expanded = agentMenu, onDismissRequest = { agentMenu = false }) {
+                    agents.filter { it.enabled }.forEach { agent ->
+                        DropdownMenuItem(text = { Text(agent.name) }, onClick = { selectedAgentId = agent.id; agentMenu = false })
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = { taskPriority = (taskPriority - 1).coerceAtLeast(1L) }) { Text("Priority −") }
+                Text("P$taskPriority", modifier = Modifier.align(Alignment.CenterVertically))
+                OutlinedButton(onClick = { taskPriority = (taskPriority + 1).coerceAtMost(10L) }) { Text("Priority +") }
+            }
+            Button(
+                onClick = {
+                    agents.firstOrNull { it.id == selectedAgentId }?.let { viewModel.delegateCouncilTask(it, taskTitle, taskDescription, taskPriority) }
+                    taskTitle = ""; taskDescription = ""
+                },
+                enabled = selectedAgentId.isNotBlank() && taskTitle.isNotBlank() && taskDescription.isNotBlank(),
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Delegate task to specialist") }
+            Button(
+                onClick = { viewModel.runQueuedCouncilTasks() },
+                enabled = councilTasks.any { it.status == "QUEUED" },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Run queued tasks with QUEEN") }
+            Text("QUEEN executes specialist model calls in parallel, respects dependencies and resource locks, then requests a separate verification review.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        AtlasCard {
+            Text("Collaboration activity", style = MaterialTheme.typography.titleMedium)
+            if (councilMessages.isEmpty()) Text("No agent handoffs recorded yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            else councilMessages.take(8).forEach { message ->
+                Text("${message.fromAgentId} → ${message.toAgentId}: ${message.body.take(180)}", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        AtlasCard {
+            Text("Task ownership & verification", style = MaterialTheme.typography.titleMedium)
+            if (councilTasks.isEmpty()) Text("No delegated tasks yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            else councilTasks.take(30).forEach { task ->
+                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+                    Text(task.title, style = MaterialTheme.typography.titleSmall)
+                    Text("${agents.firstOrNull { it.id == task.agentId }?.name ?: task.agentId} • Owner: ${task.ownerId} • ${task.status}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    if (task.verificationSummary.isNotBlank()) Text(task.verificationSummary.take(240), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Divider()
+                }
             }
         }
         Button(

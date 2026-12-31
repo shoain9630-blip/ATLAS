@@ -11,6 +11,10 @@ import com.example.core.execution.AgentTask
 import com.example.core.execution.AtlasExecutionRuntime
 import com.example.core.execution.AgentTaskResult
 import com.example.core.execution.AgentWorker
+import com.example.core.execution.CouncilMissionTask
+import com.example.core.execution.CouncilTaskWorker
+import com.example.core.execution.CouncilResultVerifier
+import com.example.core.execution.CouncilTaskOutcome
 import com.example.core.execution.AtlasTool
 import com.example.core.execution.ToolExecutionContext
 import com.example.core.execution.ToolExecutionOutcome
@@ -80,6 +84,12 @@ class QueenOrchestrator(
         tasks: List<AgentTask>,
         worker: AgentWorker
     ): List<AgentTaskResult> = executionRuntime.executeAgentTasks(tasks, worker)
+
+    suspend fun executeCouncilMission(
+        tasks: List<CouncilMissionTask>,
+        worker: CouncilTaskWorker,
+        verifier: CouncilResultVerifier
+    ): List<CouncilTaskOutcome> = executionRuntime.executeCouncilMission(tasks, worker, verifier)
 
     private fun buildModel(
         modelName: String,

@@ -284,6 +284,61 @@ service cloud.firestore {
         allow delete: if isOwner(userId) && isValidId(agentId);
       }
 
+      match /agentTasks/{taskId} {
+        allow get: if isOwner(userId) && isValidId(taskId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(taskId) &&
+          incoming().keys().hasAll(['userId', 'title', 'description', 'agentId', 'status', 'priority', 'ownerId', 'dependencies', 'resourceKeys', 'result', 'verificationStatus', 'verificationSummary', 'latencyMs', 'attempt', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'title', 'description', 'agentId', 'status', 'priority', 'ownerId', 'dependencies', 'resourceKeys', 'result', 'verificationStatus', 'verificationSummary', 'latencyMs', 'attempt', 'createdAt', 'updatedAt']) &&
+          incoming().userId == userId && incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 200 &&
+          incoming().description is string && incoming().description.size() <= 5000 && incoming().agentId is string && incoming().agentId.size() <= 128 &&
+          incoming().status in ['QUEUED', 'RUNNING', 'VERIFIED', 'NEEDS_REVIEW', 'FAILED', 'BLOCKED'] &&
+          incoming().priority is int && incoming().priority >= 1 && incoming().priority <= 10 &&
+          incoming().ownerId is string && incoming().ownerId.size() <= 128 &&
+          isBoundedStringList(incoming().dependencies, 20) && isBoundedStringList(incoming().resourceKeys, 20) &&
+          incoming().result is string && incoming().result.size() <= 12000 &&
+          incoming().verificationStatus is string && incoming().verificationStatus.size() <= 40 &&
+          incoming().verificationSummary is string && incoming().verificationSummary.size() <= 2000 &&
+          incoming().latencyMs is int && incoming().latencyMs >= 0 && incoming().attempt is int && incoming().attempt >= 0 &&
+          isValidPastOrNowTimestamp(incoming().createdAt) && isValidPastOrNowTimestamp(incoming().updatedAt);
+        allow update: if isOwner(userId) && isValidId(taskId) && incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'ownerId', 'result', 'verificationStatus', 'verificationSummary', 'latencyMs', 'attempt', 'priority', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(taskId);
+      }
+
+      match /agentMessages/{messageId} {
+        allow get: if isOwner(userId) && isValidId(messageId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(messageId) &&
+          incoming().keys().hasAll(['userId', 'taskId', 'fromAgentId', 'toAgentId', 'body', 'messageType', 'createdAt']) &&
+          incoming().keys().hasOnly(['userId', 'taskId', 'fromAgentId', 'toAgentId', 'body', 'messageType', 'createdAt']) &&
+          incoming().userId == userId && incoming().taskId is string && incoming().taskId.size() <= 128 &&
+          incoming().fromAgentId is string && incoming().fromAgentId.size() <= 128 &&
+          incoming().toAgentId is string && incoming().toAgentId.size() <= 128 &&
+          incoming().body is string && incoming().body.size() >= 1 && incoming().body.size() <= 4000 &&
+          incoming().messageType is string && incoming().messageType.size() <= 40 &&
+          isValidPastOrNowTimestamp(incoming().createdAt);
+        allow update, delete: if false;
+      }
+
+      match /agentMemories/{memoryId} {
+        allow get: if isOwner(userId) && isValidId(memoryId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(memoryId) &&
+          incoming().keys().hasAll(['userId', 'agentId', 'memoryKey', 'content', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'agentId', 'memoryKey', 'content', 'createdAt', 'updatedAt']) &&
+          incoming().userId == userId && incoming().agentId is string && incoming().agentId.size() >= 1 && incoming().agentId.size() <= 128 &&
+          incoming().memoryKey is string && incoming().memoryKey.size() >= 1 && incoming().memoryKey.size() <= 120 &&
+          incoming().content is string && incoming().content.size() <= 8000 &&
+          isValidPastOrNowTimestamp(incoming().createdAt) && isValidPastOrNowTimestamp(incoming().updatedAt);
+        allow update: if isOwner(userId) && isValidId(memoryId) && incoming().userId == existing().userId &&
+          incoming().agentId == existing().agentId && incoming().memoryKey == existing().memoryKey &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['content', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(memoryId);
+      }
+
       match /providers/{providerId} {
         allow get: if isOwner(userId) && isValidId(providerId);
         allow list: if isOwner(userId);

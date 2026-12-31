@@ -1,0 +1,251 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User account preferences and configuration for ATLAS CORE",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner UID" },
+        "displayName": { "type": "string", "description": "Operator display name" },
+        "bio": { "type": "string", "description": "Optional operator bio" },
+        "preferredModel": { "type": "string", "description": "Primary AI model identifier" },
+        "fallbackModel": { "type": "string", "description": "Fallback AI model identifier" },
+        "themeMode": { "type": "string", "enum": ["DARK", "LIGHT", "SYSTEM"] },
+        "language": { "type": "string", "description": "Preferred language code" },
+        "voiceEnabled": { "type": "boolean" },
+        "wakeWordLabel": { "type": "string" },
+        "role": { "type": "string", "enum": ["operator"] },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["userId", "displayName", "preferredModel", "fallbackModel", "themeMode", "language", "voiceEnabled", "wakeWordLabel", "role", "createdAt", "updatedAt"]
+    },
+    "ChatSession": {
+      "title": "ChatSession",
+      "description": "Central QUEEN AI conversation session",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "pinned": { "type": "boolean" },
+        "archived": { "type": "boolean" },
+        "activeModel": { "type": "string" },
+        "activeAgent": { "type": "string" },
+        "messageCount": { "type": "integer" },
+        "lastMessagePreview": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "pinned", "archived", "activeModel", "activeAgent", "messageCount", "lastMessagePreview", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Individual message inside a ChatSession",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "role": { "type": "string", "enum": ["user", "assistant", "system"] },
+        "content": { "type": "string" },
+        "modelUsed": { "type": "string" },
+        "agentUsed": { "type": "string" },
+        "fallbackUsed": { "type": "boolean" },
+        "attachmentSummary": { "type": "string" },
+        "planSummary": { "type": "string" },
+        "verificationStatus": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "role", "content", "modelUsed", "agentUsed", "fallbackUsed", "createdAt", "updatedAt"]
+    },
+    "MemoryRecord": {
+      "title": "MemoryRecord",
+      "description": "Persistent non-secret memory item in Memory Universe",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "category": { "type": "string", "enum": ["SHORT_TERM", "LONG_TERM", "WORKING", "CONVERSATIONAL", "PROJECT", "AGENT", "KNOWLEDGE", "PREFERENCE"] },
+        "title": { "type": "string" },
+        "content": { "type": "string" },
+        "tags": { "type": "array" },
+        "importance": { "type": "integer" },
+        "sourceChatId": { "type": "string" },
+        "relationLinks": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "category", "title", "content", "tags", "importance", "relationLinks", "createdAt", "updatedAt"]
+    },
+    "MissionRecord": {
+      "title": "MissionRecord",
+      "description": "Orchestrated multi-step mission tracked in Mission Control",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "goal": { "type": "string" },
+        "status": { "type": "string", "enum": ["QUEUED", "ACTIVE", "PAUSED", "COMPLETED", "FAILED", "CANCELLED"] },
+        "assignedAgents": { "type": "array" },
+        "stepsSummary": { "type": "string" },
+        "progress": { "type": "integer" },
+        "errorReport": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "goal", "status", "assignedAgents", "stepsSummary", "progress", "createdAt", "updatedAt"]
+    },
+    "AgentDefinition": {
+      "title": "AgentDefinition",
+      "description": "Specialist agent registered in the Agent Council",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "category": { "type": "string", "enum": ["INTELLIGENCE", "DEVELOPMENT", "CREATIVE", "OPERATIONS"] },
+        "roleDescription": { "type": "string" },
+        "systemPrompt": { "type": "string" },
+        "preferredModel": { "type": "string" },
+        "priority": { "type": "integer" },
+        "enabled": { "type": "boolean" },
+        "customAgent": { "type": "boolean" },
+        "lastStatus": { "type": "string" },
+        "runCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "category", "roleDescription", "systemPrompt", "preferredModel", "priority", "enabled", "customAgent", "lastStatus", "runCount", "createdAt", "updatedAt"]
+    },
+    "ProviderConfig": {
+      "title": "ProviderConfig",
+      "description": "Non-secret metadata for AI model provider endpoints (secrets live strictly in Android Keystore)",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "providerType": { "type": "string", "enum": ["FIREBASE_AI", "OPENAI_COMPAT", "QWEN_CLOUD", "LOCAL_SERVER", "OLLAMA", "CUSTOM"] },
+        "baseUrl": { "type": "string" },
+        "modelId": { "type": "string" },
+        "capability": { "type": "string" },
+        "status": { "type": "string", "enum": ["NOT_CONFIGURED", "CONFIGURED", "CONNECTED", "OPERATIONAL", "DEGRADED", "FAILED", "REQUIRES_PERMISSION"] },
+        "defaultProvider": { "type": "boolean" },
+        "fallbackProvider": { "type": "boolean" },
+        "enabled": { "type": "boolean" },
+        "lastLatencyMs": { "type": "integer" },
+        "lastError": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "providerType", "baseUrl", "modelId", "capability", "status", "defaultProvider", "fallbackProvider", "enabled", "lastLatencyMs", "createdAt", "updatedAt"]
+    },
+    "AutomationWorkflow": {
+      "title": "AutomationWorkflow",
+      "description": "Scheduled, event-triggered, or manual automation workflow",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "triggerType": { "type": "string", "enum": ["MANUAL", "SCHEDULED", "EVENT"] },
+        "scheduleExpression": { "type": "string" },
+        "naturalLanguagePrompt": { "type": "string" },
+        "workflowSteps": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "requireApproval": { "type": "boolean" },
+        "lastRunStatus": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "triggerType", "scheduleExpression", "naturalLanguagePrompt", "workflowSteps", "enabled", "requireApproval", "lastRunStatus", "createdAt", "updatedAt"]
+    },
+    "ProjectRecord": {
+      "title": "ProjectRecord",
+      "description": "AutoDev and workspace project metadata",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "stack": { "type": "string" },
+        "repoUrl": { "type": "string" },
+        "status": { "type": "string", "enum": ["ACTIVE", "ARCHIVED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "description", "stack", "status", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Transparent operational, agent, model, and security log entry",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "category": { "type": "string", "enum": ["SECURITY", "MODEL", "AGENT", "TOOL", "TERMINAL", "BROWSER", "GITHUB", "SYSTEM"] },
+        "severity": { "type": "string", "enum": ["INFO", "WARN", "ERROR"] },
+        "title": { "type": "string" },
+        "detail": { "type": "string" },
+        "status": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "category", "severity", "title", "detail", "status", "createdAt"]
+    },
+    "ConnectedDevice": {
+      "title": "ConnectedDevice",
+      "description": "Device registry entry for Android, Desktop, and Web ecosystem",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "deviceName": { "type": "string" },
+        "platform": { "type": "string", "enum": ["ANDROID", "DESKTOP", "WEB"] },
+        "status": { "type": "string", "enum": ["CONNECTED", "OFFLINE", "PENDING"] },
+        "capabilities": { "type": "string" },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "deviceName", "platform", "status", "capabilities", "lastSeenAt", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/profile/{docId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user operator profile and preferences"
+    },
+    "/users/{userId}/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/ChatSession" },
+      "description": "Per-user chat sessions"
+    },
+    "/users/{userId}/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Per-chat conversation messages"
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/MemoryRecord" },
+      "description": "Per-user Memory Universe records"
+    },
+    "/users/{userId}/missions/{missionId}": {
+      "schema": { "$ref": "#/entities/MissionRecord" },
+      "description": "Per-user Mission Control tasks"
+    },
+    "/users/{userId}/agents/{agentId}": {
+      "schema": { "$ref": "#/entities/AgentDefinition" },
+      "description": "Per-user Agent Council definitions"
+    },
+    "/users/{userId}/providers/{providerId}": {
+      "schema": { "$ref": "#/entities/ProviderConfig" },
+      "description": "Per-user model provider metadata (zero secrets)"
+    },
+    "/users/{userId}/automations/{automationId}": {
+      "schema": { "$ref": "#/entities/AutomationWorkflow" },
+      "description": "Per-user Automation Engine workflows"
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/ProjectRecord" },
+      "description": "Per-user workspace and AutoDev projects"
+    },
+    "/users/{userId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Per-user observability and security logs"
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/ConnectedDevice" },
+      "description": "Per-user connected ecosystem devices"
+    }
+  }
+}

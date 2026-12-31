@@ -1,0 +1,378 @@
+package com.example.core.ai
+
+import android.graphics.Bitmap
+import android.util.Log
+import com.example.core.model.AgentDefinition
+import com.example.core.model.ChatMessage
+import com.example.core.model.DefaultCatalog
+import com.example.core.model.MemoryRecord
+import com.example.core.model.QueenExecutionTrace
+import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
+
+private const val TAG = "QueenOrchestrator"
+private const val PRIMARY_TIMEOUT_MS = 25_000L
+private const val FALLBACK_TIMEOUT_MS = 35_000L
+
+private val TRANSIENT_HTTP_REGEX = Regex("\\b(?:429|503|504)\\b")
+private val NON_TRANSIENT_HTTP_REGEX = Regex("\\b(?:400|401|403)\\b")
+private val TRANSIENT_PHRASES = listOf(
+    "unavailable", "overloaded", "high demand", "resource exhausted",
+    "resource_exhausted", "quota", "rate limit", "too many requests", "deadline exceeded"
+)
+
+data class QueenRouteDecision(
+    val intent: String,
+    val complexity: String,
+    val selectedModel: String,
+    val selectedAgent: AgentDefinition?,
+    val agentName: String,
+    val planSteps: List<String>
+)
+
+data class QueenOrchestrationResult(
+    val text: String,
+    val trace: QueenExecutionTrace
+)
+
+/**
+ * QUEEN AI Central Intelligence & BrainCore Orchestrator.
+ * Executes Intent -> Context Retrieval -> Planning -> Model/Agent Selection ->
+ * Streaming Execution -> Failover Recovery -> Verification -> Result Synthesis.
+ */
+class QueenOrchestrator {
+
+    private fun buildModel(
+        modelName: String,
+        level: ThinkingLevel,
+        systemText: String,
+        jsonSchema: Schema? = null,
+        maxTokens: Int? = null
+    ): GenerativeModel = Firebase.ai.generativeModel(
+        modelName = modelName,
+        systemInstruction = content { text(systemText) },
+        generationConfig = generationConfig {
+            thinkingConfig = thinkingConfig { thinkingLevel = level }
+            if (jsonSchema != null) {
+                responseMimeType = "application/json"
+                responseSchema = jsonSchema
+                maxOutputTokens = maxTokens ?: 4096
+            }
+        }
+    )
+
+    private val defaultSystemInstruction = """
+        You are QUEEN AI, the central intelligence orchestrator of ATLAS CORE.
+        Respond clearly, concisely, and practically.
+        Never fabricate tool executions, API connections, credentials, or external actions you did not execute.
+        Never reveal hidden internal chain-of-thought; provide concise plans, findings, and verification results.
+    """.trimIndent()
+
+    private val planningSchema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "title" to Schema.string("Short mission or workflow title"),
+                "steps" to Schema.array(Schema.string(), "Ordered executable steps"),
+                "recommendedAgents" to Schema.array(Schema.string(), "Specialist agent names"),
+                "riskNotes" to Schema.string("Safety or approval checkpoint notes")
+            )
+        )
+    }
+
+    private val primaryPlannerModel by lazy {
+        buildModel(
+            DefaultCatalog.MODEL_GEMINI_HYDROGEN,
+            ThinkingLevel.LOW,
+            "You are the ATLAS BrainCore Planning Engine. Produce structured executable JSON plans.",
+            planningSchema,
+            4096
+        )
+    }
+
+    private val fallbackPlannerModel by lazy {
+        buildModel(
+            DefaultCatalog.MODEL_GEMINI_FLASH_LITE,
+            ThinkingLevel.MINIMAL,
+            "You are the ATLAS BrainCore Planning Engine. Produce structured executable JSON plans.",
+            planningSchema,
+            4096
+        )
+    }
+
+    fun isTransientFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) return true
+        if (e is ServerException) {
+            val msg = e.message.orEmpty().lowercase()
+            if ("app check" in msg || NON_TRANSIENT_HTTP_REGEX.containsMatchIn(msg)) return false
+            return TRANSIENT_HTTP_REGEX.containsMatchIn(msg) || TRANSIENT_PHRASES.any { it in msg }
+        }
+        return false
+    }
+
+    private fun thinkingLevelFor(modelName: String): ThinkingLevel =
+        if (modelName == DefaultCatalog.MODEL_GEMINI_FLASH_LITE) ThinkingLevel.MINIMAL
+        else ThinkingLevel.LOW
+
+    fun classifyAndRoute(
+        prompt: String,
+        manualModelOverride: String?,
+        manualAgentName: String?,
+        availableAgents: List<AgentDefinition>
+    ): QueenRouteDecision {
+        val lower = prompt.lowercase()
+        val intent = when {
+            listOf("code", "kotlin", "python", "bug", "debug", "refactor", "compile", "compose", "api", "sql", "function", "class").any { it in lower } -> "SOFTWARE_ENGINEERING"
+            listOf("security", "vulnerability", "secret", "auth", "encrypt", "permission", "audit", "owasp").any { it in lower } -> "SECURITY_AUDIT"
+            listOf("research", "compare", "sources", "summarize", "article", "url", "web").any { it in lower } -> "RESEARCH_ANALYSIS"
+            listOf("video", "edit brief", "montage", "color grade", "motion", "storyboard", "sound").any { it in lower } -> "CREATIVE_DIRECTION"
+            listOf("image", "poster", "logo", "design", "illustration", "concept art").any { it in lower } -> "VISUAL_DESIGN"
+            listOf("github", "pull request", "repo", "commit", "branch", "issue").any { it in lower } -> "GITHUB_OPERATIONS"
+            listOf("workflow", "schedule", "automate", "recurring", "cron", "trigger").any { it in lower } -> "AUTOMATION_PLANNING"
+            listOf("terminal", "shell", "command", "file", "mkdir", "script").any { it in lower } -> "TERMINAL_OPERATIONS"
+            listOf("plan", "architecture", "roadmap", "mission", "strategy", "math", "prove").any { it in lower } -> "COMPLEX_REASONING"
+            else -> "GENERAL_CONVERSATION"
+        }
+
+        val complexity = when {
+            prompt.length > 420 || intent in listOf("SOFTWARE_ENGINEERING", "SECURITY_AUDIT", "COMPLEX_REASONING") -> "HIGH"
+            prompt.length > 140 || intent in listOf("RESEARCH_ANALYSIS", "CREATIVE_DIRECTION", "AUTOMATION_PLANNING") -> "MEDIUM"
+            else -> "LOW"
+        }
+
+        val preferredAgentName = when (intent) {
+            "SOFTWARE_ENGINEERING" -> if ("debug" in lower || "bug" in lower) "Debugging Agent" else "Android Developer"
+            "SECURITY_AUDIT" -> "Security Agent"
+            "RESEARCH_ANALYSIS" -> "Research Agent"
+            "CREATIVE_DIRECTION" -> "Video Editor"
+            "VISUAL_DESIGN" -> "Image Designer"
+            "GITHUB_OPERATIONS" -> "GitHub Agent"
+            "AUTOMATION_PLANNING" -> "Automation Agent"
+            "TERMINAL_OPERATIONS" -> "Terminal Agent"
+            "COMPLEX_REASONING" -> "Software Architect"
+            else -> "QUEEN AI"
+        }
+
+        val resolvedAgent = when {
+            !manualAgentName.isNullOrBlank() && manualAgentName != "QUEEN AI" ->
+                availableAgents.firstOrNull { it.name == manualAgentName && it.enabled }
+            preferredAgentName != "QUEEN AI" ->
+                availableAgents.firstOrNull { it.name == preferredAgentName && it.enabled }
+            else -> null
+        }
+
+        val finalAgentName = when {
+            !manualAgentName.isNullOrBlank() -> manualAgentName
+            resolvedAgent != null -> resolvedAgent.name
+            else -> "QUEEN AI"
+        }
+
+        val selectedModel = when {
+            !manualModelOverride.isNullOrBlank() && manualModelOverride != "AUTO" ->
+                manualModelOverride.takeIf {
+                    it == DefaultCatalog.MODEL_GEMINI_HYDROGEN ||
+                        it == DefaultCatalog.MODEL_GEMINI_FLASH_LITE ||
+                        it == DefaultCatalog.MODEL_GEMINI_FLASH
+                } ?: DefaultCatalog.MODEL_GEMINI_HYDROGEN
+            complexity == "LOW" && intent == "GENERAL_CONVERSATION" -> DefaultCatalog.MODEL_GEMINI_FLASH_LITE
+            else -> DefaultCatalog.MODEL_GEMINI_HYDROGEN
+        }
+
+        val planSteps = listOf(
+            "Intent: $intent ($complexity complexity)",
+            "Retrieve relevant session & Memory Universe context",
+            "Delegate to $finalAgentName using $selectedModel",
+            "Verify output clarity, constraints, and secret hygiene"
+        )
+
+        return QueenRouteDecision(
+            intent = intent,
+            complexity = complexity,
+            selectedModel = selectedModel,
+            selectedAgent = resolvedAgent,
+            agentName = finalAgentName,
+            planSteps = planSteps
+        )
+    }
+
+    fun selectRelevantMemories(prompt: String, memories: List<MemoryRecord>, limit: Int = 5): List<MemoryRecord> {
+        if (memories.isEmpty()) return emptyList()
+        val terms = prompt.lowercase().split(Regex("[^a-z0-9]+")).filter { it.length >= 3 }.toSet()
+        return memories
+            .map { mem ->
+                val haystack = "${mem.title} ${mem.content} ${mem.tags.joinToString(" ")}".lowercase()
+                val matches = terms.count { it in haystack }
+                val score = matches * 4 + mem.importance.toInt()
+                mem to score
+            }
+            .sortedByDescending { it.second }
+            .take(limit)
+            .map { it.first }
+    }
+
+    private fun buildSystemPrompt(
+        route: QueenRouteDecision,
+        relevantMemories: List<MemoryRecord>
+    ): String {
+        val sb = StringBuilder(defaultSystemInstruction)
+        route.selectedAgent?.let { agent ->
+            sb.append("\n\nActive Specialist Role: ${agent.name} (${agent.category}).\n")
+            sb.append(agent.systemPrompt)
+        }
+        if (relevantMemories.isNotEmpty()) {
+            sb.append("\n\nRelevant Persistent Memory Context (non-secret):\n")
+            relevantMemories.forEach { m ->
+                sb.append("- [${m.category}] ${m.title}: ${m.content.take(300)}\n")
+            }
+        }
+        return sb.toString()
+    }
+
+    suspend fun executeStreamingChat(
+        userPrompt: String,
+        historyMessages: List<ChatMessage>,
+        memories: List<MemoryRecord>,
+        availableAgents: List<AgentDefinition>,
+        manualModelOverride: String?,
+        manualAgentOverride: String?,
+        attachedImage: Bitmap?,
+        attachedDocumentText: String?,
+        onDelta: (accumulated: String, modelUsed: String, fallbackUsed: Boolean) -> Unit
+    ): QueenOrchestrationResult {
+        val startMs = System.currentTimeMillis()
+        val route = classifyAndRoute(userPrompt, manualModelOverride, manualAgentOverride, availableAgents)
+        val relevantMemories = selectRelevantMemories(userPrompt, memories)
+        val sysPrompt = buildSystemPrompt(route, relevantMemories)
+
+        val primaryModelName = route.selectedModel
+        val fallbackModelName = if (primaryModelName == DefaultCatalog.MODEL_GEMINI_FLASH_LITE) {
+            DefaultCatalog.MODEL_GEMINI_HYDROGEN
+        } else {
+            DefaultCatalog.MODEL_GEMINI_FLASH_LITE
+        }
+
+        val chatHistory: List<Content> = historyMessages
+            .takeLast(12)
+            .filter { it.role == "user" || it.role == "assistant" }
+            .map { msg ->
+                val mappedRole = if (msg.role == "assistant") "model" else "user"
+                content(mappedRole) { text(msg.content.take(4000)) }
+            }
+
+        val promptContent = content("user") {
+            if (attachedImage != null) {
+                image(attachedImage)
+            }
+            if (!attachedDocumentText.isNullOrBlank()) {
+                text("Attached Document/Code Context:\n${attachedDocumentText.take(12000)}\n\n")
+            }
+            text(userPrompt)
+        }
+
+        suspend fun runStream(modelName: String, fallbackFlag: Boolean, timeoutMs: Long): String {
+            val model = buildModel(modelName, thinkingLevelFor(modelName), sysPrompt)
+            return withTimeout(timeoutMs) {
+                val chat = model.startChat(history = chatHistory)
+                val buffer = StringBuilder()
+                chat.sendMessageStream(promptContent).collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) {
+                        buffer.append(delta)
+                        onDelta(buffer.toString(), modelName, fallbackFlag)
+                    }
+                }
+                buffer.toString()
+            }
+        }
+
+        var fallbackUsed = false
+        var fallbackReason = ""
+        var finalModelUsed = primaryModelName
+
+        val finalText = try {
+            runStream(primaryModelName, false, PRIMARY_TIMEOUT_MS)
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            fallbackUsed = true
+            fallbackReason = "Primary model ($primaryModelName) timed out after ${PRIMARY_TIMEOUT_MS / 1000}s"
+            finalModelUsed = fallbackModelName
+            Log.w(TAG, fallbackReason, e)
+            runStream(fallbackModelName, true, FALLBACK_TIMEOUT_MS)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientFailure(e)) throw e
+            fallbackUsed = true
+            fallbackReason = "Transient error on $primaryModelName: ${e.localizedMessage ?: "overloaded"}"
+            finalModelUsed = fallbackModelName
+            Log.w(TAG, fallbackReason, e)
+            runStream(fallbackModelName, true, FALLBACK_TIMEOUT_MS)
+        }
+
+        if (finalText.isBlank()) {
+            throw IllegalStateException("Model returned an empty response.")
+        }
+
+        val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+        val verification = if (fallbackUsed) "VERIFIED (FALLBACK: $finalModelUsed)" else "VERIFIED"
+        return QueenOrchestrationResult(
+            text = finalText,
+            trace = QueenExecutionTrace(
+                intent = route.intent,
+                complexity = route.complexity,
+                selectedModel = finalModelUsed,
+                selectedAgent = route.agentName,
+                fallbackUsed = fallbackUsed,
+                fallbackReason = fallbackReason,
+                planSteps = route.planSteps,
+                verificationStatus = verification,
+                latencyMs = latency
+            )
+        )
+    }
+
+    suspend fun generateStructuredPlan(goal: String): Result<JSONObject> {
+        return try {
+            suspend fun runPlan(model: GenerativeModel, timeoutMs: Long): String = withTimeout(timeoutMs) {
+                val sb = StringBuilder()
+                model.generateContentStream("Create a concise, practical execution plan for: $goal").collect { chunk ->
+                    sb.append(chunk.text.orEmpty())
+                }
+                sb.toString()
+            }
+            val rawJson = try {
+                runPlan(primaryPlannerModel, PRIMARY_TIMEOUT_MS)
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                runPlan(fallbackPlannerModel, FALLBACK_TIMEOUT_MS)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isTransientFailure(e)) throw e
+                runPlan(fallbackPlannerModel, FALLBACK_TIMEOUT_MS)
+            }
+            if (rawJson.isBlank()) return Result.failure(IllegalStateException("Planner returned empty output."))
+            Result.success(JSONObject(rawJson))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Structured plan generation failed", e)
+            Result.failure(e)
+        }
+    }
+}

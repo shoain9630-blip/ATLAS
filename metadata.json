@@ -1,0 +1,6 @@
+{
+  "name": "Atlas Core",
+  "description": "Unified AI operating environment with QUEEN orchestration, multi-agent council, model center, memory universe, media studio, terminal, browser, GitHub, and automation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

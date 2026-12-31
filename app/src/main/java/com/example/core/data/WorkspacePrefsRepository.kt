@@ -1,0 +1,91 @@
+package com.example.core.data
+
+import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import java.io.File
+
+private val Context.atlasPrefs by preferencesDataStore(name = "atlas_core_prefs")
+
+class WorkspacePrefsRepository(context: Context) {
+    private val appContext = context.applicationContext
+
+    val workspaceRoot: File by lazy {
+        File(appContext.filesDir, "atlas_workspace").apply {
+            if (!exists()) mkdirs()
+            val readme = File(this, "README.md")
+            if (!readme.exists()) {
+                readme.writeText(
+                    "# ATLAS CORE Sandboxed Workspace\n\n" +
+                        "Local files created through Files, AutoDev, and the built-in Terminal live securely inside this app sandbox.\n"
+                )
+            }
+            val notesDir = File(this, "notes")
+            if (!notesDir.exists()) notesDir.mkdirs()
+            val projectsDir = File(this, "projects")
+            if (!projectsDir.exists()) projectsDir.mkdirs()
+        }
+    }
+
+    val themeMode: Flow<String> = appContext.atlasPrefs.data.map { it[KEY_THEME] ?: "DARK" }
+    val autoMemoryExtract: Flow<Boolean> = appContext.atlasPrefs.data.map { it[KEY_AUTO_MEM] ?: true }
+    val requireTerminalApproval: Flow<Boolean> = appContext.atlasPrefs.data.map { it[KEY_TERM_APPROVAL] ?: true }
+    val autoSpeakReplies: Flow<Boolean> = appContext.atlasPrefs.data.map { it[KEY_AUTO_TTS] ?: false }
+
+    suspend fun setThemeMode(mode: String) {
+        appContext.atlasPrefs.edit { it[KEY_THEME] = mode }
+    }
+
+    suspend fun setAutoMemoryExtract(enabled: Boolean) {
+        appContext.atlasPrefs.edit { it[KEY_AUTO_MEM] = enabled }
+    }
+
+    suspend fun setRequireTerminalApproval(required: Boolean) {
+        appContext.atlasPrefs.edit { it[KEY_TERM_APPROVAL] = required }
+    }
+
+    suspend fun setAutoSpeakReplies(enabled: Boolean) {
+        appContext.atlasPrefs.edit { it[KEY_AUTO_TTS] = enabled }
+    }
+
+    fun listWorkspaceFiles(): List<File> {
+        return workspaceRoot.walkTopDown()
+            .filter { it.isFile }
+            .sortedBy { it.relativeTo(workspaceRoot).path }
+            .toList()
+    }
+
+    fun safeResolve(relativePath: String): File? {
+        val candidate = File(workspaceRoot, relativePath).canonicalFile
+        val rootCanonical = workspaceRoot.canonicalFile
+        return if (candidate.path == rootCanonical.path || candidate.path.startsWith(rootCanonical.path + File.separator)) {
+            candidate
+        } else {
+            null
+        }
+    }
+
+    fun writeWorkspaceFile(relativePath: String, content: String): Result<File> {
+        return try {
+            val clean = relativePath.trim().removePrefix("/")
+            require(clean.isNotBlank()) { "Filename must not be empty." }
+            val target = safeResolve(clean) ?: return Result.failure(SecurityException("Path escapes workspace sandbox."))
+            target.parentFile?.mkdirs()
+            target.writeText(content)
+            Result.success(target)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    companion object {
+        private val KEY_THEME = stringPreferencesKey("theme_mode")
+        private val KEY_AUTO_MEM = booleanPreferencesKey("auto_memory_extract")
+        private val KEY_TERM_APPROVAL = booleanPreferencesKey("require_terminal_approval")
+        private val KEY_AUTO_TTS = booleanPreferencesKey("auto_speak_replies")
+    }
+}

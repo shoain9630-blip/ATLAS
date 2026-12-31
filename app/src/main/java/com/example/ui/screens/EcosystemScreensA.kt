@@ -258,6 +258,7 @@ fun AgentCouncilScreen(viewModel: AtlasViewModel) {
     val agents by viewModel.agents.collectAsStateWithLifecycle()
     val councilTasks by viewModel.councilTasks.collectAsStateWithLifecycle()
     val councilMessages by viewModel.councilMessages.collectAsStateWithLifecycle()
+    val councilVersions by viewModel.councilVersions.collectAsStateWithLifecycle()
     var selectedCat by remember { mutableStateOf("ALL") }
     var taskTitle by remember { mutableStateOf("") }
     var taskDescription by remember { mutableStateOf("") }
@@ -288,6 +289,7 @@ fun AgentCouncilScreen(viewModel: AtlasViewModel) {
         AtlasCard {
             Text("100-role logical workforce", style = MaterialTheme.typography.titleMedium)
             Text("${agents.size}/100 registered • ${agents.count { it.enabled }} enabled • ${agents.count { it.customAgent }} custom", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Marketplace: ${councilVersions.count { it.published }} published profiles • ${councilVersions.size} immutable version snapshots", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Queued", style = MaterialTheme.typography.labelSmall)

@@ -121,6 +121,12 @@ class AtlasFirestoreRepository(private val db: FirebaseFirestore) {
         AgentTaskRecord::class.java
     )
 
+    fun observeAgentVersions(): Flow<List<AgentVersionRecord>> = observeCollection(
+        "agentVersions",
+        { uid -> userDoc(uid).collection("agentVersions").orderBy("createdAt", Query.Direction.DESCENDING).limit(500) },
+        AgentVersionRecord::class.java
+    )
+
     fun observeAgentMessages(): Flow<List<AgentMessageRecord>> = observeCollection(
         "agentMessages",
         { uid -> userDoc(uid).collection("agentMessages").orderBy("createdAt", Query.Direction.DESCENDING).limit(100) },
@@ -560,6 +566,34 @@ class AtlasFirestoreRepository(private val db: FirebaseFirestore) {
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveAgentVersion(version: AgentVersionRecord): Result<String> {
+        var path = "users/agentVersions"
+        return try {
+            val uid = requireUserId()
+            val id = "ver_" + version.agentId.take(100) + "_v" + version.version
+            val ref = userDoc(uid).collection("agentVersions").document(id)
+            path = ref.path
+            if (!ref.get().await().exists()) {
+                ref.set(mapOf(
+                    "userId" to uid,
+                    "agentId" to version.agentId.take(128),
+                    "version" to version.version.coerceAtLeast(1L),
+                    "name" to version.name.take(100),
+                    "roleDescription" to version.roleDescription.take(1000),
+                    "systemPrompt" to version.systemPrompt.take(8000),
+                    "preferredModel" to version.preferredModel.take(128),
+                    "published" to version.published,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )).await()
+            }
+            Result.success(id)
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
         }
     }

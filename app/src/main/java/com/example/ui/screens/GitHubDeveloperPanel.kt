@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.example.core.security.GuardianVault
 import com.example.core.tools.GitHubDeveloperService
+import com.example.core.tools.GitHubDeviceAuthorization
 import com.example.ui.AtlasViewModel
 import kotlinx.coroutines.launch
 
@@ -36,6 +37,8 @@ internal fun GitHubDeveloperPanel(viewModel: AtlasViewModel) {
     var entries by remember { mutableStateOf(emptyList<com.example.core.tools.GitHubRepoEntry>()) }
     var loading by remember { mutableStateOf(false) }
     var showEditor by remember { mutableStateOf(false) }
+    var oauthClientId by remember { mutableStateOf("") }
+    var deviceAuthorization by remember { mutableStateOf<GitHubDeviceAuthorization?>(null) }
 
     fun runTask(task: suspend () -> Unit) {
         scope.launch {
@@ -49,6 +52,25 @@ internal fun GitHubDeveloperPanel(viewModel: AtlasViewModel) {
         Modifier.fillMaxWidth().padding(top = 12.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        Text("GitHub OAuth Device Authorization", style = MaterialTheme.typography.titleSmall)
+        Text("Create a GitHub OAuth App with Device Flow enabled, then enter its public Client ID. Do not put an OAuth client secret in the Android app.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        OutlinedTextField(oauthClientId, { oauthClientId = it }, label = { Text("OAuth App Client ID") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        OutlinedButton(enabled = !loading && oauthClientId.isNotBlank(), onClick = { runTask {
+            service.requestDeviceAuthorization(oauthClientId).onSuccess { deviceAuthorization = it; status = "Open ${it.verificationUri} and enter code ${it.userCode}" }.onFailure { throw it }
+        } }) { Text("Start GitHub OAuth") }
+        deviceAuthorization?.let { auth ->
+            Text("Verification code: ${auth.userCode}", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+            Text("Open: ${auth.verificationUri}", style = MaterialTheme.typography.bodySmall)
+            OutlinedButton(enabled = !loading, onClick = { runTask {
+                service.pollDeviceAuthorization(oauthClientId, auth.deviceCode, auth.intervalSeconds).onSuccess { accessToken ->
+                    viewModel.vault.putSecret(GuardianVault.KEY_GITHUB_TOKEN, accessToken)
+                    deviceAuthorization = null
+                    viewModel.refreshGitHub()
+                    status = "GitHub OAuth token received and saved in GuardianVault."
+                }.onFailure { throw it }
+            } }) { Text("I've authorized — finish connection") }
+        }
+        Divider()
         Text("Developer Workspace", style = MaterialTheme.typography.titleMedium)
         Text("Repository browsing, branch management, commits, pull requests, issues and CI status.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

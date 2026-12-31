@@ -21,7 +21,7 @@ data class GitHubWorkflowRunInfo(val id: Long, val name: String, val branch: Str
 
 /** Authenticated GitHub REST operations. Tokens are supplied by GuardianVault and are never logged. */
 class GitHubDeveloperService {
-    private val client = OkHttpClient.Builder()
+    internal val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()

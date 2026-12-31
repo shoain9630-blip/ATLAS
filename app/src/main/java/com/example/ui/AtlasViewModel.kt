@@ -87,7 +87,7 @@ class AtlasViewModel(
     private val modelCenterRuntime = ModelCenterRuntime()
     val terminalEngine = AtlasTerminalEngine(prefs.workspaceRoot)
     private val terminalSessionStore = TerminalSessionStore(context)
-    private val toolRuntime = ToolRuntimeCoordinator(context, queen, prefs.workspaceRoot, userId)
+    private val toolRuntime = ToolRuntimeCoordinator(context, queen, prefs.workspaceRoot, userId, gitHubService) { vault.getSecret(GuardianVault.KEY_GITHUB_TOKEN) }
     private val toolWorkflowScheduler = ToolWorkflowScheduler(context)
     val registeredTools: StateFlow<List<ToolDefinition>> = toolRuntime.tools
     val pendingToolApprovals: StateFlow<List<PendingToolApproval>> = toolRuntime.pendingApprovals

@@ -83,7 +83,9 @@ class ToolRuntimeCoordinator(
     context: Context,
     private val queen: QueenOrchestrator,
     private val workspaceRoot: File,
-    private val userId: String
+    private val userId: String,
+    private val gitHubService: GitHubService? = null,
+    private val githubTokenProvider: () -> String? = { null }
 ) {
     val registry = ToolRegistry()
     private val audit = SharedPreferencesToolAuditSink(context)
@@ -102,9 +104,47 @@ class ToolRuntimeCoordinator(
     init {
         require(userId.isNotBlank()) { "Authenticated user is required for the tool runtime." }
         WorkspaceTools.register(registry).getOrThrow()
+        registerGitHubConnector()
         restoreCustomWorkspaceReaders()
         _tools.value = registry.discover()
         registry.discover().forEach(::connectToolToQueen)
+    }
+
+    private fun registerGitHubConnector() {
+        val service = gitHubService ?: return
+        fun token(): Result<String> = githubTokenProvider()?.takeIf { it.isNotBlank() }?.let { Result.success(it) }
+            ?: Result.failure(IllegalStateException("Connect GitHub in ATLAS settings before using GitHub tools."))
+
+        registry.register(
+            ToolDefinition("github.verify_account", "Verify GitHub account", "Verify the connected GitHub account without exposing its token.", "github", ToolRisk.READ_ONLY),
+            ToolExecutor { _, _ -> token().fold(
+                onSuccess = { value -> service.verifyAccount(value).map { "Connected as @" + it.login + " • " + it.publicRepos + " public repositories." } },
+                onFailure = { Result.failure(it) }
+            ) }
+        ).getOrThrow()
+        registry.register(
+            ToolDefinition("github.list_repositories", "List GitHub repositories", "List repositories visible to the connected GitHub account.", "github", ToolRisk.READ_ONLY),
+            ToolExecutor { _, _ -> token().fold(
+                onSuccess = { value -> service.listRepositories(value).map { repos ->
+                    repos.take(30).joinToString("\n") { it.fullName + " • " + it.description.take(180) }.ifBlank { "No repositories found." }
+                } },
+                onFailure = { Result.failure(it) }
+            ) }
+        ).getOrThrow()
+        registry.register(
+            ToolDefinition("github.create_repository", "Create GitHub repository", "Create a repository in the connected GitHub account.", "github", ToolRisk.WRITE, setOf("name", "description", "private")),
+            ToolExecutor { _, args -> token().fold(
+                onSuccess = { value -> service.createRepository(value, args.getValue("name"), args.getValue("description"), args.getValue("private").toBoolean()).map { "Created " + it.fullName + " • " + it.htmlUrl } },
+                onFailure = { Result.failure(it) }
+            ) }
+        ).getOrThrow()
+        registry.register(
+            ToolDefinition("github.create_issue", "Create GitHub issue", "Create an issue in a repository the connected account can access.", "github", ToolRisk.WRITE, setOf("full_name", "title", "body")),
+            ToolExecutor { _, args -> token().fold(
+                onSuccess = { value -> service.createIssue(value, args.getValue("full_name"), args.getValue("title"), args.getValue("body")) },
+                onFailure = { Result.failure(it) }
+            ) }
+        ).getOrThrow()
     }
 
     fun discover(query: String = "", category: String? = null): List<ToolDefinition> =

@@ -437,6 +437,9 @@ private fun ToolRuntimePanel(viewModel: AtlasViewModel) {
     var content by remember { mutableStateOf("") }
     var customName by remember { mutableStateOf("") }
     var customPath by remember { mutableStateOf("") }
+    var githubRepo by remember { mutableStateOf("") }
+    var githubIssueTitle by remember { mutableStateOf("") }
+    var githubIssueBody by remember { mutableStateOf("") }
     AtlasCard {
         Text("QUEEN Tool Registry", style = MaterialTheme.typography.titleMedium)
         Text(tools.size.toString() + " allowlisted tools • writes and destructive actions require approval", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -449,6 +452,16 @@ private fun ToolRuntimePanel(viewModel: AtlasViewModel) {
             OutlinedButton(onClick = { viewModel.submitToolRequest("workspace.write", mapOf("path" to path, "content" to content)) }, enabled = path.isNotBlank() && content.isNotEmpty()) { Text("Write") }
             OutlinedButton(onClick = { viewModel.submitToolRequest("workspace.delete", mapOf("path" to path)) }, enabled = path.isNotBlank()) { Text("Delete") }
         }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { viewModel.submitToolRequest("github.verify_account", emptyMap()) }) { Text("Verify GitHub") }
+            OutlinedButton(onClick = { viewModel.submitToolRequest("github.list_repositories", emptyMap()) }) { Text("List repos") }
+        }
+        OutlinedTextField(value = githubRepo, onValueChange = { githubRepo = it }, label = { Text("GitHub owner/repository") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = githubIssueTitle, onValueChange = { githubIssueTitle = it }, label = { Text("New issue title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = githubIssueBody, onValueChange = { githubIssueBody = it }, label = { Text("New issue description") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+        Button(onClick = { viewModel.submitToolRequest("github.create_issue", mapOf("full_name" to githubRepo, "title" to githubIssueTitle, "body" to githubIssueBody)) }, enabled = githubRepo.contains("/") && githubIssueTitle.isNotBlank()) {
+            Text("Request issue creation approval")
+        }
         OutlinedTextField(value = customName, onValueChange = { customName = it }, label = { Text("Custom read-only tool name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(value = customPath, onValueChange = { customPath = it }, label = { Text("File path inside /workspace") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         Button(onClick = { viewModel.registerCustomWorkspaceReader(customName, customPath) }, enabled = customName.isNotBlank() && customPath.isNotBlank()) {
@@ -460,7 +473,7 @@ private fun ToolRuntimePanel(viewModel: AtlasViewModel) {
         if (pending.isNotEmpty()) {
             Text("Approval required", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
             pending.forEach { request ->
-                Text(request.toolName + " • " + request.request.arguments["path"].orEmpty(), style = MaterialTheme.typography.bodySmall)
+                Text(request.toolName + " • " + (request.request.arguments["path"] ?: request.request.arguments["full_name"] ?: request.request.arguments["name"].orEmpty()), style = MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { viewModel.approveToolRequest(request.id) }) { Text("Approve & run") }
                     TextButton(onClick = { viewModel.denyToolRequest(request.id) }) { Text("Deny") }

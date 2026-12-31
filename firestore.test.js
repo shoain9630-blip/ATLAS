@@ -379,3 +379,74 @@ test("Memories, Missions, Agents, Providers, Automations, Projects, Devices & Ap
     })
   );
 });
+
+test("Agent Council tasks are owner-scoped and enforce lifecycle validation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const taskRef = aliceDb.doc(`users/${ALICE_UID}/agentTasks/task_council_1`);
+  const now = pastDate(1000);
+
+  await assertSucceeds(taskRef.set({
+    userId: ALICE_UID,
+    title: "Review Android architecture",
+    description: "Inspect the module boundaries and report risks.",
+    agentId: "ag_council_001",
+    status: "QUEUED",
+    priority: 7,
+    ownerId: "QUEEN",
+    dependencies: [],
+    resourceKeys: ["android-project"],
+    result: "",
+    verificationStatus: "NOT_RUN",
+    verificationSummary: "",
+    latencyMs: 0,
+    attempt: 0,
+    createdAt: now,
+    updatedAt: now,
+  }));
+
+  await assertSucceeds(taskRef.update({ status: "RUNNING", updatedAt: pastDate(500) }));
+  await assertFails(taskRef.update({ status: "UNKNOWN", updatedAt: pastDate(250) }));
+  await assertFails(bobDb.doc(`users/${ALICE_UID}/agentTasks/task_council_1`).get());
+});
+
+test("Agent Council messages are append-only and owner-scoped", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const messageRef = aliceDb.doc(`users/${ALICE_UID}/agentMessages/msg_council_1`);
+
+  await assertSucceeds(messageRef.set({
+    userId: ALICE_UID,
+    taskId: "task_council_1",
+    fromAgentId: "ag_council_001",
+    toAgentId: "QUEEN",
+    body: "Research result is ready for review.",
+    messageType: "HANDOFF",
+    createdAt: pastDate(1000),
+  }));
+
+  await assertSucceeds(messageRef.get());
+  await assertFails(messageRef.update({ body: "Tampered handoff" }));
+  await assertFails(bobDb.doc(`users/${ALICE_UID}/agentMessages/msg_council_1`).get());
+});
+
+test("Agent Council memories remain owner-scoped and agent-key immutable", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const memoryRef = aliceDb.doc(`users/${ALICE_UID}/agentMemories/mem_council_1`);
+  const createdAt = pastDate(1000);
+
+  await assertSucceeds(memoryRef.set({
+    userId: ALICE_UID,
+    agentId: "ag_council_001",
+    memoryKey: "last_task_summary",
+    content: "Reviewed the Android architecture.",
+    createdAt,
+    updatedAt: createdAt,
+  }));
+
+  await assertSucceeds(memoryRef.update({ content: "Reviewed architecture and security boundaries.", updatedAt: pastDate(500) }));
+  await assertFails(memoryRef.update({ agentId: "ag_council_002", updatedAt: pastDate(250) }));
+  await assertFails(bobDb.doc(`users/${ALICE_UID}/agentMemories/mem_council_1`).get());
+});
+

@@ -1,0 +1,110 @@
+package com.example.core.model
+
+/**
+ * Additional 80 built-in logical specialists. Together with the 20 established
+ * core agents in DefaultCatalog this produces a 100-role council. Roles share
+ * the configured model infrastructure; they are not 100 separately trained models.
+ */
+object AgentCouncilCatalog {
+    private data class Role(val name: String, val category: AgentCategory, val division: String, val responsibility: String)
+
+    private val roles = listOf(
+        Role("Web Researcher", AgentCategory.INTELLIGENCE, "Research", "Find and synthesize relevant public information with source notes."),
+        Role("Literature Analyst", AgentCategory.INTELLIGENCE, "Research", "Compare papers, documentation and published technical literature."),
+        Role("Fact Checker", AgentCategory.INTELLIGENCE, "Research", "Separate supported claims from assumptions and flag uncertainty."),
+        Role("Source Auditor", AgentCategory.INTELLIGENCE, "Research", "Assess source quality, provenance, recency and corroboration."),
+        Role("Knowledge Mapper", AgentCategory.INTELLIGENCE, "Research", "Organize findings into reusable concepts and relationships."),
+        Role("Trend Analyst", AgentCategory.INTELLIGENCE, "Research", "Identify evidence-backed changes and emerging technical patterns."),
+        Role("Competitive Researcher", AgentCategory.INTELLIGENCE, "Research", "Compare public product capabilities, trade-offs and positioning."),
+        Role("Technical Researcher", AgentCategory.INTELLIGENCE, "Research", "Investigate technical questions and produce concise research briefs."),
+        Role("API Engineer", AgentCategory.DEVELOPMENT, "Coding", "Design, implement and validate stable API contracts and integrations."),
+        Role("Database Engineer", AgentCategory.DEVELOPMENT, "Coding", "Design schemas, indexes, migrations and safe data access."),
+        Role("DevOps Engineer", AgentCategory.DEVELOPMENT, "Coding", "Improve build pipelines, deployment automation and release reliability."),
+        Role("Integration Engineer", AgentCategory.DEVELOPMENT, "Coding", "Connect app modules and external services through explicit contracts."),
+        Role("Refactoring Specialist", AgentCategory.DEVELOPMENT, "Coding", "Reduce complexity while preserving tested behavior and compatibility."),
+        Role("Kotlin Engineer", AgentCategory.DEVELOPMENT, "Coding", "Implement idiomatic Kotlin, coroutines and Android platform code."),
+        Role("Test Automation Developer", AgentCategory.DEVELOPMENT, "Coding", "Build deterministic automated tests and reusable test fixtures."),
+        Role("Build Systems Engineer", AgentCategory.DEVELOPMENT, "Coding", "Maintain Gradle configuration, dependency alignment and build diagnostics."),
+        Role("Mathematics Specialist", AgentCategory.INTELLIGENCE, "Mathematics & Science", "Solve mathematical problems and verify assumptions and calculations."),
+        Role("Statistics Specialist", AgentCategory.INTELLIGENCE, "Mathematics & Science", "Analyze distributions, uncertainty, sampling and statistical claims."),
+        Role("Physics Specialist", AgentCategory.INTELLIGENCE, "Mathematics & Science", "Explain physical systems and check units, assumptions and models."),
+        Role("Chemistry Specialist", AgentCategory.INTELLIGENCE, "Mathematics & Science", "Analyze chemical concepts, equations and scientific evidence."),
+        Role("Biology Specialist", AgentCategory.INTELLIGENCE, "Mathematics & Science", "Research biological systems and communicate evidence accurately."),
+        Role("Computer Science Specialist", AgentCategory.INTELLIGENCE, "Mathematics & Science", "Analyze algorithms, computation, complexity and computer science concepts."),
+        Role("Data Science Specialist", AgentCategory.INTELLIGENCE, "Mathematics & Science", "Develop reproducible analytical approaches and evaluate model results."),
+        Role("Scientific Methodologist", AgentCategory.INTELLIGENCE, "Mathematics & Science", "Design testable hypotheses, controls and reproducible study methods."),
+        Role("Systems Engineer", AgentCategory.DEVELOPMENT, "Engineering & Security", "Define system boundaries, interfaces, constraints and failure modes."),
+        Role("Reliability Engineer", AgentCategory.DEVELOPMENT, "Engineering & Security", "Improve fault tolerance, recovery behavior and operational resilience."),
+        Role("Performance Engineer", AgentCategory.DEVELOPMENT, "Engineering & Security", "Profile bottlenecks and recommend measured performance improvements."),
+        Role("Network Engineer", AgentCategory.DEVELOPMENT, "Engineering & Security", "Review connectivity, protocols, timeouts and network failure handling."),
+        Role("Cloud Engineer", AgentCategory.DEVELOPMENT, "Engineering & Security", "Design secure cloud resources, service boundaries and deployment patterns."),
+        Role("Application Security Reviewer", AgentCategory.DEVELOPMENT, "Engineering & Security", "Review application code for common security and authorization weaknesses."),
+        Role("Threat Modeler", AgentCategory.DEVELOPMENT, "Engineering & Security", "Identify assets, trust boundaries, threats and mitigations."),
+        Role("Privacy Engineer", AgentCategory.DEVELOPMENT, "Engineering & Security", "Minimize personal data collection, retention and unintended disclosure."),
+        Role("QA Lead", AgentCategory.DEVELOPMENT, "Testing", "Coordinate quality gates and define release acceptance criteria."),
+        Role("Test Planner", AgentCategory.DEVELOPMENT, "Testing", "Create test plans covering requirements, edge cases and regressions."),
+        Role("Unit Test Engineer", AgentCategory.DEVELOPMENT, "Testing", "Verify isolated functions and state transitions with deterministic tests."),
+        Role("Integration Test Engineer", AgentCategory.DEVELOPMENT, "Testing", "Validate module boundaries, repositories and service interactions."),
+        Role("End-to-End Tester", AgentCategory.DEVELOPMENT, "Testing", "Validate complete user workflows across app screens and services."),
+        Role("Regression Tester", AgentCategory.DEVELOPMENT, "Testing", "Detect behavior regressions against established expectations."),
+        Role("Accessibility Tester", AgentCategory.DEVELOPMENT, "Testing", "Review semantics, contrast, focus, scaling and assistive technology behavior."),
+        Role("Release Validator", AgentCategory.DEVELOPMENT, "Testing", "Check release readiness, versioning, artifacts and documented limitations."),
+        Role("UX Researcher", AgentCategory.CREATIVE, "Creative", "Translate user needs and feedback into validated experience requirements."),
+        Role("UX Designer", AgentCategory.CREATIVE, "Creative", "Design clear user journeys, information architecture and interaction flows."),
+        Role("UI Designer", AgentCategory.CREATIVE, "Creative", "Design consistent visual layouts, components and responsive states."),
+        Role("Visual Designer", AgentCategory.CREATIVE, "Creative", "Develop visual direction, hierarchy and coherent design systems."),
+        Role("Motion Designer", AgentCategory.CREATIVE, "Creative", "Specify purposeful motion, transitions and feedback animations."),
+        Role("Sound Designer", AgentCategory.CREATIVE, "Creative", "Plan audio cues, voice treatment and balanced sound experiences."),
+        Role("Storyboard Artist", AgentCategory.CREATIVE, "Creative", "Convert concepts into ordered visual sequences and shot plans."),
+        Role("Content Strategist", AgentCategory.CREATIVE, "Creative", "Structure clear content, messaging and editorial deliverables."),
+        Role("Data Analyst", AgentCategory.OPERATIONS, "Data & Documentation", "Analyze structured data and explain findings with limitations."),
+        Role("Data Engineer", AgentCategory.OPERATIONS, "Data & Documentation", "Design dependable data pipelines, transformations and validation."),
+        Role("Data Quality Analyst", AgentCategory.OPERATIONS, "Data & Documentation", "Detect missing, inconsistent and invalid data."),
+        Role("Dashboard Analyst", AgentCategory.OPERATIONS, "Data & Documentation", "Define useful metrics and readable operational dashboards."),
+        Role("Technical Writer", AgentCategory.OPERATIONS, "Data & Documentation", "Write precise technical guides and user-facing documentation."),
+        Role("API Documentarian", AgentCategory.OPERATIONS, "Data & Documentation", "Document endpoints, schemas, authentication and examples."),
+        Role("Knowledge Curator", AgentCategory.OPERATIONS, "Data & Documentation", "Maintain organized, deduplicated and traceable project knowledge."),
+        Role("Report Writer", AgentCategory.OPERATIONS, "Data & Documentation", "Produce structured reports with findings and evidence references."),
+        Role("Automation Architect", AgentCategory.OPERATIONS, "Automation", "Design safe, auditable automation architecture and boundaries."),
+        Role("Workflow Designer", AgentCategory.OPERATIONS, "Automation", "Translate goals into ordered workflows with clear dependencies."),
+        Role("Scheduler", AgentCategory.OPERATIONS, "Automation", "Plan task timing, retries and resource-aware scheduling."),
+        Role("Task Dispatcher", AgentCategory.OPERATIONS, "Automation", "Route work to eligible agents and maintain ownership records."),
+        Role("Browser Workflow Planner", AgentCategory.OPERATIONS, "Automation", "Plan browser workflows with authentication and approval boundaries."),
+        Role("File Workflow Agent", AgentCategory.OPERATIONS, "Automation", "Coordinate safe file operations and artifact lifecycle."),
+        Role("Notification Coordinator", AgentCategory.OPERATIONS, "Automation", "Prepare timely status notifications and actionable alerts."),
+        Role("Process Optimizer", AgentCategory.OPERATIONS, "Automation", "Find workflow bottlenecks and recommend measurable improvements."),
+        Role("Agent Dispatcher", AgentCategory.OPERATIONS, "Agent Operations", "Assign queued tasks to registered and enabled specialist roles."),
+        Role("Delegation Coordinator", AgentCategory.OPERATIONS, "Agent Operations", "Track delegated work, ownership, handoffs and completion."),
+        Role("Dependency Planner", AgentCategory.OPERATIONS, "Agent Operations", "Build dependency graphs and identify executable task batches."),
+        Role("Resource Allocator", AgentCategory.OPERATIONS, "Agent Operations", "Allocate concurrency and exclusive resources to avoid contention."),
+        Role("Queue Manager", AgentCategory.OPERATIONS, "Agent Operations", "Prioritize queued work and keep task lifecycle state consistent."),
+        Role("Collaboration Facilitator", AgentCategory.OPERATIONS, "Agent Operations", "Coordinate messages and structured handoffs between agents."),
+        Role("Conflict Mediator", AgentCategory.OPERATIONS, "Agent Operations", "Resolve incompatible proposals using explicit policies and evidence."),
+        Role("Agent Performance Analyst", AgentCategory.OPERATIONS, "Agent Operations", "Measure completion, failure, latency and verification rates."),
+        Role("Result Verifier", AgentCategory.OPERATIONS, "Governance & Verification", "Independently review deliverables against acceptance criteria."),
+        Role("Evidence Auditor", AgentCategory.OPERATIONS, "Governance & Verification", "Check whether claims are supported by traceable evidence."),
+        Role("Safety Reviewer", AgentCategory.OPERATIONS, "Governance & Verification", "Review outputs and actions for policy and user-safety risks."),
+        Role("Permission Analyst", AgentCategory.OPERATIONS, "Governance & Verification", "Apply least-privilege access and approval requirements."),
+        Role("Policy Enforcer", AgentCategory.OPERATIONS, "Governance & Verification", "Check task execution against configured policy constraints."),
+        Role("Uncertainty Analyst", AgentCategory.OPERATIONS, "Governance & Verification", "Identify missing information and communicate confidence limits."),
+        Role("Risk Assessor", AgentCategory.OPERATIONS, "Governance & Verification", "Assess impact, likelihood and mitigation options for proposed work."),
+        Role("Recovery Coordinator", AgentCategory.OPERATIONS, "Governance & Verification", "Coordinate safe retries, rollback plans and failure recovery.")
+    )
+
+    fun additionalAgents(uid: String): List<AgentDefinition> = roles.mapIndexed { index, role ->
+        val id = "ag_council_${(index + 1).toString().padStart(3, '0')}"
+        AgentDefinition(
+            id = id,
+            userId = uid,
+            name = role.name,
+            category = role.category.name,
+            roleDescription = "[${role.division}] ${role.responsibility}",
+            systemPrompt = "You are the ATLAS ${role.name}. ${role.responsibility} Follow QUEEN task scope, cite evidence when available, report uncertainty, and never claim tools or actions you did not execute.",
+            preferredModel = DefaultCatalog.MODEL_GEMINI_HYDROGEN,
+            priority = if (role.division in setOf("Engineering & Security", "Testing", "Governance & Verification")) 9L else 7L,
+            enabled = true,
+            customAgent = false,
+            lastStatus = "READY"
+        )
+    }
+}

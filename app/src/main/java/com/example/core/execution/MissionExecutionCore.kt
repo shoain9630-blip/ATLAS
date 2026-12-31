@@ -146,6 +146,7 @@ class AtlasExecutionRuntime(
     private val registry = ToolRegistry()
     private val toolEngine = ToolExecutionEngine(registry, authorizationPolicy)
     private val agentRuntime = AgentCouncilRuntime(maxParallelAgents)
+    val councilEngine = AgentCouncilEngine(maxParallelAgents)
 
     fun registerTool(tool: AtlasTool): Boolean = registry.register(tool)
     fun registeredTools(): List<ToolDescriptor> = registry.descriptors()
@@ -160,6 +161,12 @@ class AtlasExecutionRuntime(
         tasks: List<AgentTask>,
         worker: AgentWorker
     ): List<AgentTaskResult> = agentRuntime.executeParallel(tasks, worker)
+
+    suspend fun executeCouncilMission(
+        tasks: List<CouncilMissionTask>,
+        worker: CouncilTaskWorker,
+        verifier: CouncilResultVerifier
+    ): List<CouncilTaskOutcome> = councilEngine.execute(tasks, worker, verifier)
 }
 
 enum class MissionLifecycleState {

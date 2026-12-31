@@ -159,7 +159,7 @@ object DefaultCatalog {
             systemPrompt = "You are the ATLAS Automation Agent. Translate natural-language goals into safe, auditable multi-step workflows.",
             preferredModel = MODEL_GEMINI_HYDROGEN, priority = 8L
         )
-    )
+    ) + AgentCouncilCatalog.additionalAgents(uid)
 
     fun seedProviders(uid: String): List<ProviderConfig> = listOf(
         ProviderConfig(

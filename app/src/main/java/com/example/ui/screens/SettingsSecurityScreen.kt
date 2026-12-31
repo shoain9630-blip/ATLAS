@@ -1,6 +1,15 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import com.example.core.ai.AndroidDeviceActions
+import com.example.core.ai.AtlasWakeWordService
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -31,6 +40,17 @@ import com.google.firebase.auth.auth
 @Composable
 fun SettingsScreen(viewModel: AtlasViewModel) {
     BackHandler { viewModel.navigateTo(AtlasDestination.HOME) }
+    val context = LocalContext.current
+    var wakeStatus by remember { mutableStateOf("Wake phrase listener is off.") }
+    var phoneNumber by remember { mutableStateOf("") }
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
+        val micGranted = grants[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (micGranted) {
+            ContextCompat.startForegroundService(context, Intent(context, AtlasWakeWordService::class.java))
+            wakeStatus = "Wake phrase listener started. Android displays an ongoing notification while listening."
+        } else wakeStatus = "Microphone permission is required."
+    }
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val autoMem by viewModel.autoMemoryExtract.collectAsStateWithLifecycle()
     val termApprove by viewModel.requireTerminalApproval.collectAsStateWithLifecycle()
@@ -55,6 +75,49 @@ fun SettingsScreen(viewModel: AtlasViewModel) {
             SettingToggleRow("Auto-extract Memory", "Save durable non-secret project context.", autoMem) { viewModel.setAutoMemoryExtract(it) }
             SettingToggleRow("Auto-speak QUEEN Replies", "Use on-device Text-to-Speech.", autoTts) { viewModel.setAutoSpeakReplies(it) }
             SettingToggleRow("Terminal Destructive Approval", "Confirm before 'rm' inside /workspace.", termApprove) { viewModel.setRequireTerminalApproval(it) }
+        }
+        AtlasCard {
+            Text("Hey ATLAS Wake Phrase", style = MaterialTheme.typography.titleMedium)
+            Text("Optional, user-started microphone listener. Android displays an ongoing notification while active. When Hey ATLAS is recognized, a notification appears; tap it to open the app. Speech provider availability and offline behavior vary by device.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(8.dp))
+            Text(wakeStatus, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            Button(onClick = {
+                val required = mutableListOf(Manifest.permission.RECORD_AUDIO)
+                if (Build.VERSION.SDK_INT >= 33) required += Manifest.permission.POST_NOTIFICATIONS
+                val missing = required.filter { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }
+                if (missing.isEmpty()) {
+                    ContextCompat.startForegroundService(context, Intent(context, AtlasWakeWordService::class.java))
+                    wakeStatus = "Listener started. Check the ATLAS ongoing notification."
+                } else permissionLauncher.launch(missing.toTypedArray())
+            }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Start Hey ATLAS Listener") }
+            OutlinedButton(onClick = {
+                context.stopService(Intent(context, AtlasWakeWordService::class.java))
+                wakeStatus = "Wake phrase listener stopped."
+            }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Stop Wake Phrase Listener") }
+        }
+        AtlasCard {
+            Text("Android Device Actions", style = MaterialTheme.typography.titleMedium)
+            Text("ATLAS opens Android system screens. You stay in control of calls and permission changes.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedTextField(value = phoneNumber, onValueChange = { phoneNumber = it.take(24) }, label = { Text("Phone number") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            Button(onClick = {
+                AndroidDeviceActions.openDialer(context, phoneNumber).onFailure {
+                    viewModel.showBanner(it.localizedMessage ?: "Could not open dialer.")
+                }
+            }, enabled = phoneNumber.count { it.isDigit() } in 3..20, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Icon(Icons.Outlined.Call, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Open Phone Dialer")
+            }
+            OutlinedButton(onClick = {
+                AndroidDeviceActions.openNotificationSettings(context).onFailure {
+                    viewModel.showBanner(it.localizedMessage ?: "Could not open notification settings.")
+                }
+            }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Notification Settings") }
+            OutlinedButton(onClick = {
+                AndroidDeviceActions.openAppSettings(context).onFailure {
+                    viewModel.showBanner(it.localizedMessage ?: "Could not open app settings.")
+                }
+            }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("App Permissions & Settings") }
         }
         AtlasCard(onClick = { viewModel.navigateTo(AtlasDestination.SYSTEM_STATUS) }) {
             Row(verticalAlignment = Alignment.CenterVertically) {

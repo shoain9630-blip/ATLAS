@@ -11,6 +11,10 @@ import com.example.core.execution.AgentTask
 import com.example.core.execution.AtlasExecutionRuntime
 import com.example.core.execution.AgentTaskResult
 import com.example.core.execution.AgentWorker
+import com.example.core.execution.CouncilMissionTask
+import com.example.core.execution.CouncilTaskWorker
+import com.example.core.execution.CouncilResultVerifier
+import com.example.core.execution.CouncilTaskOutcome
 import com.example.core.execution.AtlasTool
 import com.example.core.execution.ToolExecutionContext
 import com.example.core.execution.ToolExecutionOutcome
@@ -80,6 +84,12 @@ class QueenOrchestrator(
         tasks: List<AgentTask>,
         worker: AgentWorker
     ): List<AgentTaskResult> = executionRuntime.executeAgentTasks(tasks, worker)
+
+    suspend fun executeCouncilMission(
+        tasks: List<CouncilMissionTask>,
+        worker: CouncilTaskWorker,
+        verifier: CouncilResultVerifier
+    ): List<CouncilTaskOutcome> = executionRuntime.executeCouncilMission(tasks, worker, verifier)
 
     private fun buildModel(
         modelName: String,
@@ -240,19 +250,26 @@ class QueenOrchestrator(
         )
     }
 
+    private val coreIntelligence = CoreIntelligenceEngine()
+
+    fun restoreLearningFeedback(snapshot: Map<String, Long>) = coreIntelligence.learning.restore(snapshot)
+    fun recordLearningFeedback(category: String, helpful: Boolean) = coreIntelligence.learning.record(category, helpful)
+
     fun selectRelevantMemories(prompt: String, memories: List<MemoryRecord>, limit: Int = 5): List<MemoryRecord> {
-        if (memories.isEmpty()) return emptyList()
-        val terms = prompt.lowercase().split(Regex("[^a-z0-9]+")).filter { it.length >= 3 }.toSet()
-        return memories
-            .map { mem ->
-                val haystack = "${mem.title} ${mem.content} ${mem.tags.joinToString(" ")}".lowercase()
-                val matches = terms.count { it in haystack }
-                val score = matches * 4 + mem.importance.toInt()
-                mem to score
-            }
-            .sortedByDescending { it.second }
-            .take(limit)
-            .map { it.first }
+        if (memories.isEmpty() || limit <= 0) return emptyList()
+        val byId = memories.associateBy { it.id }
+        val documents = memories.map { memory ->
+            ContextDocument(
+                id = memory.id,
+                title = memory.title,
+                content = memory.content,
+                tags = memory.tags.toSet(),
+                importance = memory.importance.toInt(),
+                updatedAtMs = memory.updatedAt?.toDate()?.time ?: memory.createdAt?.toDate()?.time ?: 0L,
+                sensitive = memory.category.uppercase() in setOf("SECRET", "CREDENTIAL", "GUARDIAN")
+            )
+        }
+        return coreIntelligence.context.rank(prompt, documents, limit = limit).mapNotNull { byId[it.document.id] }
     }
 
     private fun buildSystemPrompt(
@@ -338,17 +355,22 @@ class QueenOrchestrator(
             runStream(primaryModelName, false, PRIMARY_TIMEOUT_MS)
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
+            val diagnosis = coreIntelligence.errors.diagnose("timeout: ${e.localizedMessage.orEmpty()}")
             fallbackUsed = true
-            fallbackReason = "Primary model ($primaryModelName) timed out after ${PRIMARY_TIMEOUT_MS / 1000}s"
+            fallbackReason = "Primary model timeout; ${diagnosis.kind}; action=${diagnosis.safeAction}"
             finalModelUsed = fallbackModelName
             Log.w(TAG, fallbackReason, e)
             runStream(fallbackModelName, true, FALLBACK_TIMEOUT_MS)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (!isTransientFailure(e)) throw e
+            val diagnosis = coreIntelligence.errors.diagnose(e.localizedMessage ?: e.javaClass.simpleName)
+            if (!diagnosis.retryable || !isTransientFailure(e)) {
+                Log.e(TAG, "Model failure classified as ${diagnosis.kind}; action=${diagnosis.safeAction}", e)
+                throw e
+            }
             fallbackUsed = true
-            fallbackReason = "Transient error on $primaryModelName: ${e.localizedMessage ?: "overloaded"}"
+            fallbackReason = "Primary model failure; ${diagnosis.kind}; action=${diagnosis.safeAction}"
             finalModelUsed = fallbackModelName
             Log.w(TAG, fallbackReason, e)
             runStream(fallbackModelName, true, FALLBACK_TIMEOUT_MS)
@@ -359,7 +381,29 @@ class QueenOrchestrator(
         }
 
         val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-        val verification = verificationStatusForResponse(finalText, fallbackUsed, finalModelUsed)
+        val baseVerification = verificationStatusForResponse(finalText, fallbackUsed, finalModelUsed)
+        val evaluation = coreIntelligence.evaluation.evaluate(finalText)
+        val reasoningCheck = coreIntelligence.reasoning.check(finalText)
+        // Memory relevance is context, not independent factual evidence. Do not present
+        // a generated answer as verified merely because it used remembered context.
+        val uncertainty = coreIntelligence.uncertainty.assess(
+            answer = finalText,
+            evidenceCount = 0,
+            hasCurrentData = false,
+            containsExplicitAssumptions = listOf("assuming", "assumption", "if ").any {
+                finalText.contains(it, ignoreCase = true)
+            }
+        )
+        val qualityIssues = buildList {
+            addAll(evaluation.issues)
+            if (!reasoningCheck.passed) addAll(reasoningCheck.findings)
+        }
+        val qualityStatus = if (qualityIssues.isEmpty()) {
+            "SELF_EVALUATION_PASS:${evaluation.score}"
+        } else {
+            "SELF_EVALUATION_WARN:${qualityIssues.joinToString(",")}"
+        }
+        val verification = "$baseVerification | $qualityStatus | UNCERTAINTY_${uncertainty.level}:${uncertainty.score} | NOT_INDEPENDENTLY_FACT_CHECKED"
         return QueenOrchestrationResult(
             text = finalText,
             trace = QueenExecutionTrace(
@@ -397,7 +441,17 @@ class QueenOrchestrator(
                 runPlan(fallbackPlannerModel, FALLBACK_TIMEOUT_MS)
             }
             if (rawJson.isBlank()) return Result.failure(IllegalStateException("Planner returned empty output."))
-            Result.success(JSONObject(rawJson))
+            val planJson = JSONObject(rawJson)
+            val rawSteps = planJson.optJSONArray("steps")
+                ?: return Result.failure(IllegalStateException("Planner response is missing the steps array."))
+            val steps = (0 until rawSteps.length()).map { index ->
+                PlanStep(id = "step_${index + 1}", title = rawSteps.optString(index).trim())
+            }
+            val validated = coreIntelligence.planning.validateAndOrder(steps)
+            if (!validated.valid || validated.orderedSteps.isEmpty()) {
+                return Result.failure(IllegalStateException("Planner returned an invalid plan: ${validated.errors.joinToString("; ").ifBlank { "no executable steps" }}"))
+            }
+            Result.success(planJson)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

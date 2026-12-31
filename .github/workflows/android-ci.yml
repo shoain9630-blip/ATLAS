@@ -17,7 +17,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: android-ci-${{ github.ref }}
+  # Keep each commit's verification independent; rapid feature-branch pushes must not cancel builds.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.sha }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
@@ -33,6 +34,15 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Run Android unit tests
         run: gradle --no-daemon testDebugUnitTest
+      - name: Generate ephemeral debug signing keystore
+        run: |
+          keytool -genkeypair -v \
+            -keystore debug.keystore \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
       - name: Assemble debug APK
         run: gradle --no-daemon assembleDebug
       - name: Upload unit test reports

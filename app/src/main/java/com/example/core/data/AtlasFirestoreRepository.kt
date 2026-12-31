@@ -115,6 +115,24 @@ class AtlasFirestoreRepository(private val db: FirebaseFirestore) {
         MissionRecord::class.java
     )
 
+    fun observeAgentTasks(): Flow<List<AgentTaskRecord>> = observeCollection(
+        "agentTasks",
+        { uid -> userDoc(uid).collection("agentTasks").orderBy("updatedAt", Query.Direction.DESCENDING).limit(200) },
+        AgentTaskRecord::class.java
+    )
+
+    fun observeAgentMessages(): Flow<List<AgentMessageRecord>> = observeCollection(
+        "agentMessages",
+        { uid -> userDoc(uid).collection("agentMessages").orderBy("createdAt", Query.Direction.DESCENDING).limit(100) },
+        AgentMessageRecord::class.java
+    )
+
+    fun observeAgentMemories(): Flow<List<AgentMemoryRecord>> = observeCollection(
+        "agentMemories",
+        { uid -> userDoc(uid).collection("agentMemories").orderBy("updatedAt", Query.Direction.DESCENDING).limit(300) },
+        AgentMemoryRecord::class.java
+    )
+
     fun observeAgents(): Flow<List<AgentDefinition>> = observeCollection(
         "agents",
         { uid -> userDoc(uid).collection("agents").orderBy("priority", Query.Direction.DESCENDING) },
@@ -176,12 +194,15 @@ class AtlasFirestoreRepository(private val db: FirebaseFirestore) {
                 profileRef.set(payload).await()
             }
 
-            // Seed agents if empty
-            val agentsSnap = userDoc(uid).collection("agents").limit(1).get().await()
-            if (agentsSnap.isEmpty) {
+            // Backfill missing built-in council roles without overwriting user/custom agents.
+            val agentsRef = userDoc(uid).collection("agents")
+            val agentsSnap = agentsRef.get().await()
+            val existingAgentIds = agentsSnap.documents.map { it.id }.toSet()
+            val missingAgents = DefaultCatalog.seedAgents(uid).filterNot { it.id in existingAgentIds }
+            if (missingAgents.isNotEmpty()) {
                 val batch = db.batch()
-                DefaultCatalog.seedAgents(uid).forEach { agent ->
-                    val ref = userDoc(uid).collection("agents").document(agent.id)
+                missingAgents.forEach { agent ->
+                    val ref = agentsRef.document(agent.id)
                     batch.set(ref, mapOf(
                         "userId" to uid,
                         "name" to agent.name.take(100),
@@ -487,6 +508,106 @@ class AtlasFirestoreRepository(private val db: FirebaseFirestore) {
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Agent Council task, communication and isolated memory persistence ---
+    suspend fun saveAgentTask(task: AgentTaskRecord): Result<String> {
+        var path = "users/agentTasks"
+        return try {
+            val uid = requireUserId()
+            val id = task.id.ifBlank { safeId("task") }
+            val ref = userDoc(uid).collection("agentTasks").document(id)
+            path = ref.path
+            ref.set(mapOf(
+                "userId" to uid,
+                "title" to task.title.trim().take(200),
+                "description" to task.description.trim().take(5000),
+                "agentId" to task.agentId.take(128),
+                "status" to task.status,
+                "priority" to task.priority.coerceIn(1L, 10L),
+                "ownerId" to task.ownerId.take(128),
+                "dependencies" to task.dependencies.take(20),
+                "resourceKeys" to task.resourceKeys.take(20),
+                "result" to task.result.take(12000),
+                "verificationStatus" to task.verificationStatus.take(40),
+                "verificationSummary" to task.verificationSummary.take(2000),
+                "latencyMs" to task.latencyMs.coerceAtLeast(0L),
+                "attempt" to task.attempt.coerceAtLeast(0L),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )).await()
+            Result.success(id)
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateAgentTask(id: String, updates: Map<String, Any>): Result<Unit> {
+        var path = "users/agentTasks/$id"
+        return try {
+            val uid = requireUserId()
+            val ref = userDoc(uid).collection("agentTasks").document(id)
+            path = ref.path
+            val allowed = setOf("status", "ownerId", "result", "verificationStatus", "verificationSummary", "latencyMs", "attempt", "priority")
+            val safe = updates.filterKeys { it in allowed }.toMutableMap()
+            safe["updatedAt"] = FieldValue.serverTimestamp()
+            ref.update(safe).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveAgentMessage(message: AgentMessageRecord): Result<String> {
+        var path = "users/agentMessages"
+        return try {
+            val uid = requireUserId()
+            val id = message.id.ifBlank { safeId("msg") }
+            val ref = userDoc(uid).collection("agentMessages").document(id)
+            path = ref.path
+            ref.set(mapOf(
+                "userId" to uid,
+                "taskId" to message.taskId.take(128),
+                "fromAgentId" to message.fromAgentId.take(128),
+                "toAgentId" to message.toAgentId.take(128),
+                "body" to message.body.take(4000),
+                "messageType" to message.messageType.take(40),
+                "createdAt" to FieldValue.serverTimestamp()
+            )).await()
+            Result.success(id)
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveAgentMemory(memory: AgentMemoryRecord): Result<String> {
+        var path = "users/agentMemories"
+        return try {
+            val uid = requireUserId()
+            val id = memory.id.ifBlank { "mem_" + memory.agentId.take(60) + "_" + memory.memoryKey.hashCode().toUInt().toString(16) }
+            val ref = userDoc(uid).collection("agentMemories").document(id)
+            path = ref.path
+            val payload = mutableMapOf<String, Any>(
+                "userId" to uid,
+                "agentId" to memory.agentId.take(128),
+                "memoryKey" to memory.memoryKey.take(120),
+                "content" to memory.content.take(8000),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (!ref.get().await().exists()) payload["createdAt"] = FieldValue.serverTimestamp()
+            ref.set(payload, com.google.firebase.firestore.SetOptions.merge()).await()
+            Result.success(id)
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
         }
     }

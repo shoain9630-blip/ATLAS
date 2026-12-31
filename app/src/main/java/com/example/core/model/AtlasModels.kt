@@ -163,6 +163,53 @@ data class MissionRecord(
 
 @Keep
 @IgnoreExtraProperties
+data class AgentTaskRecord(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val title: String = "",
+    val description: String = "",
+    val agentId: String = "",
+    val status: String = "QUEUED",
+    val priority: Long = 5L,
+    val ownerId: String = "QUEEN",
+    val dependencies: List<String> = emptyList(),
+    val resourceKeys: List<String> = emptyList(),
+    val result: String = "",
+    val verificationStatus: String = "NOT_RUN",
+    val verificationSummary: String = "",
+    val latencyMs: Long = 0L,
+    val attempt: Long = 0L,
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AgentMessageRecord(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val taskId: String = "",
+    val fromAgentId: String = "",
+    val toAgentId: String = "",
+    val body: String = "",
+    val messageType: String = "HANDOFF",
+    val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AgentMemoryRecord(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val agentId: String = "",
+    val memoryKey: String = "",
+    val content: String = "",
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
 data class AgentDefinition(
     @DocumentId val id: String = "",
     val userId: String = "",

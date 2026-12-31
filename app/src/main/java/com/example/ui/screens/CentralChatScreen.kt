@@ -85,6 +85,15 @@ fun CentralChatScreen(
             viewModel.showBanner("Microphone permission denied. Voice input requires RECORD_AUDIO.")
         }
     }
+    val voiceChatPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.startVoiceCapture { spoken -> viewModel.sendMessage(spoken) }
+        } else {
+            viewModel.showBanner("Microphone permission denied. Voice chat requires RECORD_AUDIO.")
+        }
+    }
 
     LaunchedEffect(messages.size, streamingText.length) {
         val target = messages.size + if (isGenerating) 1 else 0
@@ -359,6 +368,28 @@ fun CentralChatScreen(
                         Icon(
                             if (isListening) Icons.Rounded.GraphicEq else Icons.Outlined.Mic,
                             contentDescription = "Voice input",
+                            tint = if (isListening) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            if (isListening) {
+                                viewModel.stopVoiceCapture()
+                            } else {
+                                val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                                if (granted) {
+                                    viewModel.startVoiceCapture { spoken -> viewModel.sendMessage(spoken) }
+                                } else {
+                                    voiceChatPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            }
+                        },
+                        modifier = Modifier.testTag("voice_chat_button")
+                    ) {
+                        Icon(
+                            Icons.Outlined.HeadsetMic,
+                            contentDescription = "Talk to ATLAS",
                             tint = if (isListening) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                         )
                     }

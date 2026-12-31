@@ -1,5 +1,14 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.NotificationManagerCompat
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -55,6 +64,55 @@ fun SettingsScreen(viewModel: AtlasViewModel) {
             SettingToggleRow("Auto-extract Memory", "Save durable non-secret project context.", autoMem) { viewModel.setAutoMemoryExtract(it) }
             SettingToggleRow("Auto-speak QUEEN Replies", "Use on-device Text-to-Speech.", autoTts) { viewModel.setAutoSpeakReplies(it) }
             SettingToggleRow("Terminal Destructive Approval", "Confirm before 'rm' inside /workspace.", termApprove) { viewModel.setRequireTerminalApproval(it) }
+        }
+        val context = LocalContext.current
+        val notificationsEnabled = remember { mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled()) }
+        val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) com.example.core.notifications.AtlasNotifications.ensureChannels(context)
+            notificationsEnabled.value = NotificationManagerCompat.from(context).areNotificationsEnabled()
+        }
+        AtlasCard {
+            Text("Notifications", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Mission status updates appear here when notifications are allowed.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        com.example.core.notifications.AtlasNotifications.ensureChannels(context)
+                        context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        })
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            ) {
+                Text(if (notificationsEnabled.value) "Manage notification settings" else "Enable notifications")
+            }
+        }
+        AtlasCard {
+            Text("Accessibility & Language", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Use Android accessibility services and manage ATLAS language and voice preferences from Profile.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            ) { Text("Open accessibility settings") }
+            OutlinedButton(
+                onClick = { viewModel.navigateTo(AtlasDestination.PROFILE) },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            ) { Text("Language & voice preferences") }
         }
         AtlasCard(onClick = { viewModel.navigateTo(AtlasDestination.SYSTEM_STATUS) }) {
             Row(verticalAlignment = Alignment.CenterVertically) {

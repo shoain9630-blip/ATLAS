@@ -19,6 +19,7 @@ import com.example.core.ai.VoiceController
 import com.example.core.data.AtlasFirestoreRepository
 import com.example.core.data.WorkspacePrefsRepository
 import com.example.core.model.*
+import com.example.core.notifications.AtlasNotifications
 import com.example.core.security.GuardianVault
 import com.example.core.tools.AtlasTerminalEngine
 import com.example.core.tools.GitHubAccountInfo
@@ -602,7 +603,10 @@ class AtlasViewModel(
 
     fun updateMissionStatus(id: String, newStatus: MissionStatus, progress: Long) {
         viewModelScope.launch {
-            repository.updateMission(id, mapOf("status" to newStatus.name, "progress" to progress.coerceIn(0L, 100L)))
+            val safeProgress = progress.coerceIn(0L, 100L)
+            repository.updateMission(id, mapOf("status" to newStatus.name, "progress" to safeProgress)).onSuccess {
+                AtlasNotifications.missionUpdated(context, id, "ATLAS mission updated", newStatus.name, safeProgress)
+            }
         }
     }
 

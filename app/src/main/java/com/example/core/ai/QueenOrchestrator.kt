@@ -7,6 +7,17 @@ import com.example.core.model.ChatMessage
 import com.example.core.model.DefaultCatalog
 import com.example.core.model.MemoryRecord
 import com.example.core.model.QueenExecutionTrace
+import com.example.core.execution.AgentCouncilRuntime
+import com.example.core.execution.AgentTask
+import com.example.core.execution.AgentTaskResult
+import com.example.core.execution.AgentWorker
+import com.example.core.execution.AuthorizationDecision
+import com.example.core.execution.AtlasTool
+import com.example.core.execution.ToolAuthorizationPolicy
+import com.example.core.execution.ToolExecutionContext
+import com.example.core.execution.ToolExecutionEngine
+import com.example.core.execution.ToolExecutionOutcome
+import com.example.core.execution.ToolRegistry
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -57,6 +68,35 @@ data class QueenOrchestrationResult(
  * Streaming Execution -> Failover Recovery -> Verification -> Result Synthesis.
  */
 class QueenOrchestrator {
+
+    /** QUEEN owns the runtime registry; platform layers register concrete tools. */
+    private val toolRegistry = ToolRegistry()
+    private val toolExecutionEngine = ToolExecutionEngine(
+        toolRegistry,
+        ToolAuthorizationPolicy { tool, context ->
+            if (tool.requiresApproval || context.parameters["approval_required"] == "true") {
+                AuthorizationDecision.REQUIRE_APPROVAL
+            } else {
+                AuthorizationDecision.ALLOW
+            }
+        }
+    )
+    private val agentCouncilRuntime = AgentCouncilRuntime(maxParallelAgents = 3)
+
+    fun registerTool(tool: AtlasTool): Boolean = toolRegistry.register(tool)
+
+    fun registeredTools() = toolRegistry.descriptors()
+
+    suspend fun executeRegisteredTool(
+        toolId: String,
+        context: ToolExecutionContext,
+        approvalGranted: Boolean = false
+    ): ToolExecutionOutcome = toolExecutionEngine.execute(toolId, context, approvalGranted)
+
+    suspend fun executeAgentTasks(
+        tasks: List<AgentTask>,
+        worker: AgentWorker
+    ): List<AgentTaskResult> = agentCouncilRuntime.executeParallel(tasks, worker)
 
     private fun buildModel(
         modelName: String,

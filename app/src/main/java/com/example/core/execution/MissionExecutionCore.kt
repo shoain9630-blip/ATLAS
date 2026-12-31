@@ -303,3 +303,14 @@ class AgentCouncilRuntime(maxParallelAgents: Int = 3) {
             }.awaitAll()
         }
 }
+
+
+fun MissionLifecycleState.toFirestoreMissionStatus(): String = when (this) {
+    MissionLifecycleState.QUEUED -> "QUEUED"
+    MissionLifecycleState.PLANNING, MissionLifecycleState.READY, MissionLifecycleState.RUNNING,
+    MissionLifecycleState.WAITING_APPROVAL, MissionLifecycleState.VERIFYING -> "ACTIVE"
+    MissionLifecycleState.PAUSED -> "PAUSED"
+    MissionLifecycleState.SUCCEEDED -> "COMPLETED"
+    MissionLifecycleState.FAILED -> "FAILED"
+    MissionLifecycleState.CANCELLED -> "CANCELLED"
+}

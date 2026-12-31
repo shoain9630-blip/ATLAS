@@ -18,6 +18,7 @@ import com.example.core.ai.QueenOrchestrator
 import com.example.core.ai.VoiceController
 import com.example.core.data.AtlasFirestoreRepository
 import com.example.core.data.WorkspacePrefsRepository
+import com.example.core.execution.*
 import com.example.core.model.*
 import com.example.core.security.GuardianVault
 import com.example.core.tools.AtlasTerminalEngine
@@ -142,6 +143,8 @@ class AtlasViewModel(
 
     private val _lastTrace = MutableStateFlow<QueenExecutionTrace?>(null)
     val lastTrace: StateFlow<QueenExecutionTrace?> = _lastTrace.asStateFlow()
+    private val _activeExecutionMission = MutableStateFlow<MissionSnapshot?>(null)
+    val activeExecutionMission: StateFlow<MissionSnapshot?> = _activeExecutionMission.asStateFlow()
 
     private val _pendingAttachment = MutableStateFlow<PendingAttachment?>(null)
     val pendingAttachment: StateFlow<PendingAttachment?> = _pendingAttachment.asStateFlow()
@@ -188,6 +191,7 @@ class AtlasViewModel(
     val genesisOutput: StateFlow<String> = _genesisOutput.asStateFlow()
 
     init {
+        registerTerminalTool()
         viewModelScope.launch {
             val displayName = Firebase.auth.currentUser?.displayName ?: "Operator"
             repository.ensureWorkspaceBootstrapped(displayName)
@@ -388,7 +392,7 @@ class AtlasViewModel(
 
                 _lastTrace.value = result.trace
                 val planText = buildString {
-                    appendLine("Intent: ${result.trace.intent} • Complexity: ${result.trace.complexity}")
+                    appendLine("Intent: ${result.trace.intent} â¢ Complexity: ${result.trace.complexity}")
                     appendLine("Latency: ${result.trace.latencyMs}ms")
                     if (result.trace.fallbackUsed) appendLine("Fallback: ${result.trace.fallbackReason}")
                     result.trace.planSteps.forEachIndexed { idx, s -> appendLine("${idx + 1}. $s") }
@@ -471,6 +475,85 @@ class AtlasViewModel(
         }
     }
 
+
+    private fun registerTerminalTool() {
+        queen.registerTool(object : AtlasTool {
+            override val descriptor = ToolDescriptor(
+                id = "terminal.workspace", name = "ATLAS Workspace Terminal",
+                description = "Executes commands in the built-in workspace-confined terminal.",
+                permission = "terminal.execute"
+            )
+            override suspend fun execute(context: ToolExecutionContext): ToolResult {
+                val command = context.parameters["command"].orEmpty()
+                if (command.isBlank()) return ToolResult(false, error = "Terminal command is empty.")
+                val workingDir = File(context.parameters["working_dir"] ?: context.workspaceRoot)
+                val result = terminalEngine.execute(command, workingDir, agents.value, providers.value, memories.value.size, missions.value.size)
+                _terminalDir.value = result.newWorkingDir
+                if (result.shouldClear) _terminalHistory.value = emptyList()
+                else _terminalHistory.value = (_terminalHistory.value + result.entry).takeLast(300)
+                refreshWorkspaceFiles()
+                return ToolResult(!result.entry.isError, output = if (result.entry.isError) "" else result.entry.output,
+                    error = if (result.entry.isError) result.entry.output else "")
+            }
+        })
+    }
+
+    fun executeTerminalTool(command: String, approvalGranted: Boolean = false): Job = viewModelScope.launch {
+        val requiresApproval = requireTerminalApproval.value && terminalEngine.isDestructiveCommand(command)
+        val outcome = queen.executeRegisteredTool("terminal.workspace", ToolExecutionContext(
+            missionId = _activeExecutionMission.value?.id.orEmpty(), userId = userId,
+            workspaceRoot = prefs.workspaceRoot.absolutePath,
+            parameters = mapOf("command" to command, "working_dir" to terminalDir.value.absolutePath,
+                "approval_required" to requiresApproval.toString())
+        ), approvalGranted)
+        val ok = outcome.status == ToolExecutionStatus.SUCCEEDED
+        val detail = if (ok) outcome.output else outcome.error.ifBlank { outcome.status.name }
+        repository.appendAuditLog("TERMINAL", if (ok) "INFO" else "WARN", "QUEEN Tool Execution: terminal.workspace", detail.take(4000), outcome.status.name)
+        if (!ok) _statusBanner.value = detail
+    }
+
+    suspend fun executeAgentTasks(tasks: List<AgentTask>, worker: AgentWorker): List<AgentTaskResult> =
+        queen.executeAgentTasks(tasks, worker)
+
+    suspend fun createExecutionMission(goal: String, steps: List<String>, assignedAgents: List<String> = emptyList()): Result<MissionSnapshot> {
+        val cleanGoal = goal.trim().take(4000)
+        if (cleanGoal.isBlank()) return Result.failure(IllegalArgumentException("Mission goal is required."))
+        val now = System.currentTimeMillis()
+        val draft = MissionSnapshot("", cleanGoal.lineSequence().first().take(200), MissionLifecycleState.QUEUED,
+            steps.take(100).mapIndexed { i, title -> MissionStepSnapshot("step-${i + 1}", title.take(300)) }, now, now)
+        val saved = repository.saveMission(MissionRecord(
+            title = draft.title, goal = cleanGoal, status = draft.state.toFirestoreMissionStatus(),
+            assignedAgents = assignedAgents.distinct().take(10),
+            stepsSummary = draft.steps.joinToString("\n") { "${it.id}|${it.title}|${it.state.name}" },
+            progress = draft.progressPercent.toLong()
+        ))
+        return saved.map { id -> draft.copy(id = id).also { _activeExecutionMission.value = it } }
+    }
+
+    suspend fun persistExecutionMission(snapshot: MissionSnapshot): Result<Unit> {
+        if (snapshot.id.isBlank()) return Result.failure(IllegalArgumentException("Mission must be saved before updating."))
+        val updates = mapOf(
+            "status" to snapshot.state.toFirestoreMissionStatus(),
+            "stepsSummary" to snapshot.steps.joinToString("\n") { "${it.id}|${it.title}|${it.state.name}|${it.error}".take(500) }.take(8000),
+            "progress" to snapshot.progressPercent.toLong(), "errorReport" to snapshot.error.take(4000)
+        )
+        val result = repository.updateMission(snapshot.id, updates)
+        if (result.isSuccess) _activeExecutionMission.value = snapshot
+        return result
+    }
+
+    suspend fun transitionExecutionMission(next: MissionLifecycleState, error: String = ""): Result<MissionSnapshot> {
+        val current = _activeExecutionMission.value ?: return Result.failure(IllegalStateException("No active execution mission."))
+        val updated = MissionStateMachine.transition(current, next, System.currentTimeMillis(), error)
+        return persistExecutionMission(updated).map { updated }
+    }
+
+    suspend fun updateExecutionMissionStep(stepId: String, next: MissionStepState, error: String = ""): Result<MissionSnapshot> {
+        val current = _activeExecutionMission.value ?: return Result.failure(IllegalStateException("No active execution mission."))
+        val updated = MissionStateMachine.updateStep(current, stepId, next, System.currentTimeMillis(), error)
+        return persistExecutionMission(updated).map { updated }
+    }
+
     fun stopGeneration() {
         generationJob?.cancel()
         generationJob = null
@@ -496,7 +579,7 @@ class AtlasViewModel(
             appendLine("# $title")
             appendLine()
             _activeMessages.value.forEach { m ->
-                appendLine("### ${m.role.uppercase()} (${m.agentUsed} • ${m.modelUsed})")
+                appendLine("### ${m.role.uppercase()} (${m.agentUsed} â¢ ${m.modelUsed})")
                 appendLine(m.content)
                 appendLine()
             }
@@ -687,7 +770,7 @@ class AtlasViewModel(
                 if (apiKeyInput.isNotBlank()) {
                     vault.putSecret(GuardianVault.providerKeySlot(provId), apiKeyInput.trim())
                 }
-                repository.appendAuditLog("MODEL", "INFO", "Provider Updated", "$name ($modelId) — key stored in local Keystore vault.", status)
+                repository.appendAuditLog("MODEL", "INFO", "Provider Updated", "$name ($modelId) â key stored in local Keystore vault.", status)
                 _statusBanner.value = "Provider saved (credentials stored locally in Guardian Vault)."
             }.onFailure {
                 _statusBanner.value = "Provider save failed: ${it.localizedMessage}"
@@ -1037,7 +1120,7 @@ class AtlasViewModel(
             HealthCheckItem("Network Connectivity", if (hasNet) IntegrationStatus.OPERATIONAL else IntegrationStatus.FAILED, if (hasNet) "Internet capability active" else "Offline / No active network"),
             HealthCheckItem("Firebase Auth", if (Firebase.auth.currentUser != null) IntegrationStatus.OPERATIONAL else IntegrationStatus.FAILED, Firebase.auth.currentUser?.email ?: "Unauthenticated"),
             HealthCheckItem("Cloud Firestore", IntegrationStatus.OPERATIONAL, "Named DB synced for $userId"),
-            HealthCheckItem("Firebase AI Logic", if (hasNet) IntegrationStatus.OPERATIONAL else IntegrationStatus.DEGRADED, "Primary: gemini-4-hydrogen • Fallback: gemini-3.5-flash-lite"),
+            HealthCheckItem("Firebase AI Logic", if (hasNet) IntegrationStatus.OPERATIONAL else IntegrationStatus.DEGRADED, "Primary: gemini-4-hydrogen â¢ Fallback: gemini-3.5-flash-lite"),
             HealthCheckItem("Guardian Keystore Vault", if (keystoreOk) IntegrationStatus.OPERATIONAL else IntegrationStatus.DEGRADED, if (keystoreOk) "AndroidKeyStore AES-256-GCM active" else "Ephemeral session key fallback"),
             HealthCheckItem("Voice Recognition", if (speechOk) IntegrationStatus.CONFIGURED else IntegrationStatus.NOT_CONFIGURED, if (speechOk) "Requires RECORD_AUDIO on capture" else "Unavailable on this device"),
             HealthCheckItem("GitHub Integration", ghStatus, if (ghStatus == IntegrationStatus.CONNECTED) "@${_gitHubState.value.account?.login}" else "Configure PAT in GitHub screen"),

@@ -17,6 +17,7 @@ import com.example.core.execution.ToolExecutionEngine
 import com.example.core.execution.ToolExecutionStatus
 import com.example.core.execution.ToolRegistry
 import com.example.core.execution.ToolResult
+import com.example.core.execution.toFirestoreMissionStatus
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -122,6 +123,17 @@ class MissionExecutionCoreTest {
 
         assertEquals(50, complete.progressPercent)
         assertEquals("", complete.steps.first().error)
+    }
+
+    @Test
+    fun missionLifecycleMapsToStableFirestoreStatuses() {
+        assertEquals("QUEUED", MissionLifecycleState.QUEUED.toFirestoreMissionStatus())
+        assertEquals("ACTIVE", MissionLifecycleState.PLANNING.toFirestoreMissionStatus())
+        assertEquals("ACTIVE", MissionLifecycleState.WAITING_APPROVAL.toFirestoreMissionStatus())
+        assertEquals("PAUSED", MissionLifecycleState.PAUSED.toFirestoreMissionStatus())
+        assertEquals("COMPLETED", MissionLifecycleState.SUCCEEDED.toFirestoreMissionStatus())
+        assertEquals("FAILED", MissionLifecycleState.FAILED.toFirestoreMissionStatus())
+        assertEquals("CANCELLED", MissionLifecycleState.CANCELLED.toFirestoreMissionStatus())
     }
 
     @Test

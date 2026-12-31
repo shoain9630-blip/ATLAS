@@ -22,25 +22,17 @@ import kotlinx.coroutines.launch
 fun AtlasApp() {
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
     DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
-        }
+        val listener = FirebaseAuth.AuthStateListener { auth -> currentUser = auth.currentUser }
         Firebase.auth.addAuthStateListener(listener)
         onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
-
     if (currentUser == null) {
-        AtlasCoreTheme(themeMode = "DARK") {
-            AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
-        }
+        AtlasCoreTheme(themeMode = "DARK") { AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser }) }
     } else {
         val uid = currentUser!!.uid
         val context = LocalContext.current
         key(uid) {
-            val viewModel: AtlasViewModel = viewModel(
-                key = uid,
-                factory = AtlasViewModel.provideFactory(context, uid)
-            )
+            val viewModel: AtlasViewModel = viewModel(key = uid, factory = AtlasViewModel.provideFactory(context, uid))
             AtlasWorkspaceShell(viewModel = viewModel)
         }
     }
@@ -53,7 +45,6 @@ private fun AtlasWorkspaceShell(viewModel: AtlasViewModel) {
     val profile by viewModel.profile.collectAsStateWithLifecycle()
     val selectedModel by viewModel.selectedModelOverride.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
-
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -61,10 +52,7 @@ private fun AtlasWorkspaceShell(viewModel: AtlasViewModel) {
     var draftPrompt by remember { mutableStateOf("") }
 
     LaunchedEffect(statusBanner) {
-        statusBanner?.let { msg ->
-            snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
-            viewModel.clearBanner()
-        }
+        statusBanner?.let { msg -> snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short); viewModel.clearBanner() }
     }
 
     AtlasCoreTheme(themeMode = themeMode) {
@@ -75,15 +63,8 @@ private fun AtlasWorkspaceShell(viewModel: AtlasViewModel) {
                     current = destination,
                     userEmail = Firebase.auth.currentUser?.email.orEmpty(),
                     displayName = profile?.displayName ?: Firebase.auth.currentUser?.displayName ?: "Operator",
-                    onSelect = { dest ->
-                        viewModel.navigateTo(dest)
-                        scope.launch { drawerState.close() }
-                    },
-                    onNewChat = {
-                        draftPrompt = ""
-                        viewModel.startNewChat()
-                        scope.launch { drawerState.close() }
-                    }
+                    onSelect = { dest -> viewModel.navigateTo(dest); scope.launch { drawerState.close() } },
+                    onNewChat = { draftPrompt = ""; viewModel.startNewChat(); scope.launch { drawerState.close() } }
                 )
             }
         ) {
@@ -92,10 +73,8 @@ private fun AtlasWorkspaceShell(viewModel: AtlasViewModel) {
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 topBar = {
                     val subtitle = if (destination == AtlasDestination.HOME) {
-                        "QUEEN • ${if (selectedModel == "AUTO") "Smart Routing" else selectedModel}"
-                    } else {
-                        "ATLAS CORE"
-                    }
+                        "QUEEN • " + if (selectedModel == "AUTO") "Smart Routing" else selectedModel
+                    } else "ATLAS CORE"
                     AtlasTopBar(
                         title = if (destination == AtlasDestination.HOME) "ATLAS CORE" else destination.label,
                         subtitle = subtitle,
@@ -118,7 +97,7 @@ private fun AtlasWorkspaceShell(viewModel: AtlasViewModel) {
                         AtlasDestination.AGENTS -> AgentCouncilScreen(viewModel)
                         AtlasDestination.MODELS -> ModelCenterScreen(viewModel)
                         AtlasDestination.MEMORY -> MemoryUniverseScreen(viewModel)
-                        AtlasDestination.PROJECTS -> ProjectsFilesScreen(viewModel, showFilesTabFirst = false)
+                        AtlasDestination.PROJECTS -> AutoDevStudioScreen(viewModel)
                         AtlasDestination.FILES -> ProjectsFilesScreen(viewModel, showFilesTabFirst = true)
                         AtlasDestination.MEDIA_STUDIO -> MediaStudioScreen(viewModel)
                         AtlasDestination.AUTOMATION -> AutomationEngineScreen(viewModel)
@@ -135,7 +114,6 @@ private fun AtlasWorkspaceShell(viewModel: AtlasViewModel) {
                 }
             }
         }
-
         if (showToolsHub) {
             ToolsHubSheet(
                 onDismiss = { showToolsHub = false },

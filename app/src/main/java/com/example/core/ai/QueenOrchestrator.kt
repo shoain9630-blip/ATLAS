@@ -69,6 +69,9 @@ data class QueenOrchestrationResult(
  */
 class QueenOrchestrator {
 
+    /** Phase 2 deterministic intelligence services used by QUEEN before execution. */
+    val coreIntelligence = CoreIntelligenceEngine()
+
     /** QUEEN owns the runtime registry; platform layers register concrete tools. */
     private val toolRegistry = ToolRegistry()
     private val toolExecutionEngine = ToolExecutionEngine(
@@ -258,18 +261,23 @@ class QueenOrchestrator {
     }
 
     fun selectRelevantMemories(prompt: String, memories: List<MemoryRecord>, limit: Int = 5): List<MemoryRecord> {
-        if (memories.isEmpty()) return emptyList()
-        val terms = prompt.lowercase().split(Regex("[^a-z0-9]+")).filter { it.length >= 3 }.toSet()
-        return memories
-            .map { mem ->
-                val haystack = "${mem.title} ${mem.content} ${mem.tags.joinToString(" ")}".lowercase()
-                val matches = terms.count { it in haystack }
-                val score = matches * 4 + mem.importance.toInt()
-                mem to score
-            }
-            .sortedByDescending { it.second }
-            .take(limit)
-            .map { it.first }
+        if (memories.isEmpty() || limit <= 0) return emptyList()
+        val byId = memories.associateBy { it.id }
+        val candidates = memories.mapIndexed { index, memory ->
+            ContextDocument(
+                id = memory.id.ifBlank { "memory-$index" },
+                title = memory.title,
+                content = memory.content,
+                tags = memory.tags.toSet(),
+                importance = memory.importance.toInt(),
+                sensitive = memory.category.equals("SECRET", ignoreCase = true) ||
+                    memory.category.equals("CREDENTIAL", ignoreCase = true)
+            )
+        }
+        val ranked = coreIntelligence.context.rank(prompt, candidates, limit = limit)
+        return ranked.mapNotNull { match ->
+            byId[match.document.id] ?: memories.getOrNull(match.document.id.removePrefix("memory-").toIntOrNull() ?: -1)
+        }
     }
 
     private fun buildSystemPrompt(
@@ -414,7 +422,19 @@ class QueenOrchestrator {
                 runPlan(fallbackPlannerModel, FALLBACK_TIMEOUT_MS)
             }
             if (rawJson.isBlank()) return Result.failure(IllegalStateException("Planner returned empty output."))
-            Result.success(JSONObject(rawJson))
+            val json = JSONObject(rawJson)
+            val stepsArray = json.optJSONArray("steps")
+            if (stepsArray != null) {
+                val steps = (0 until stepsArray.length()).map { index ->
+                    PlanStep(id = "step-${index + 1}", title = stepsArray.optString(index).trim())
+                }
+                val validated = coreIntelligence.planning.validateAndOrder(steps)
+                if (!validated.valid) return Result.failure(IllegalArgumentException(validated.errors.joinToString("; ")))
+                val normalized = org.json.JSONArray()
+                validated.orderedSteps.forEach { normalized.put(it.title) }
+                json.put("steps", normalized)
+            }
+            Result.success(json)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

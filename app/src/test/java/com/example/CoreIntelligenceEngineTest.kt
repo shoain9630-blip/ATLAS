@@ -57,6 +57,28 @@ class CoreIntelligenceEngineTest {
         assertFalse(engine.validateAndOrder(listOf(PlanStep("a", "A"), PlanStep("a", "B"))).valid)
     }
 
+    @Test fun uncertaintyAndErrorDiagnosisAreExposedAsActionableSignals() {
+        val uncertainty = UncertaintyDetectionEngine().assess("A plausible answer", evidenceCount = 0)
+        assertEquals("MEDIUM", uncertainty.level)
+        assertTrue(uncertainty.reasons.isNotEmpty())
+
+        val errors = ErrorDetectionCorrectionEngine(maxRetries = 1)
+        assertTrue(errors.diagnose("HTTP 503 service unavailable", 0).retryable)
+        assertFalse(errors.diagnose("HTTP 401 unauthorized", 0).retryable)
+        assertEquals("REQUEST_PERMISSION_OR_REAUTHENTICATE", errors.diagnose("401 unauthorized").safeAction)
+    }
+
+    @Test fun learningFeedbackCanBeSnapshottedAndRestored() {
+        val first = LearningFeedbackEngine()
+        first.record("planning", true)
+        first.record("planning", true)
+        first.record("reasoning", false)
+        val second = LearningFeedbackEngine()
+        second.restore(first.snapshot())
+        assertEquals(2L, second.score("planning"))
+        assertEquals(-1L, second.score("reasoning"))
+    }
+
     @Test fun reasoningFlagsMissingRequiredConstraintsAndForbiddenClaims() {
         val result = AdvancedReasoningEngine().check("The task is complete.", listOf("source links"), listOf("verified externally"))
         assertFalse(result.passed)

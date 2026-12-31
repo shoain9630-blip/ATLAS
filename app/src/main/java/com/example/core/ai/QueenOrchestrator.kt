@@ -355,17 +355,22 @@ class QueenOrchestrator(
             runStream(primaryModelName, false, PRIMARY_TIMEOUT_MS)
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
+            val diagnosis = coreIntelligence.errors.diagnose("timeout: ${e.localizedMessage.orEmpty()}")
             fallbackUsed = true
-            fallbackReason = "Primary model ($primaryModelName) timed out after ${PRIMARY_TIMEOUT_MS / 1000}s"
+            fallbackReason = "Primary model timeout; ${diagnosis.kind}; action=${diagnosis.safeAction}"
             finalModelUsed = fallbackModelName
             Log.w(TAG, fallbackReason, e)
             runStream(fallbackModelName, true, FALLBACK_TIMEOUT_MS)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (!isTransientFailure(e)) throw e
+            val diagnosis = coreIntelligence.errors.diagnose(e.localizedMessage ?: e.javaClass.simpleName)
+            if (!diagnosis.retryable || !isTransientFailure(e)) {
+                Log.e(TAG, "Model failure classified as ${diagnosis.kind}; action=${diagnosis.safeAction}", e)
+                throw e
+            }
             fallbackUsed = true
-            fallbackReason = "Transient error on $primaryModelName: ${e.localizedMessage ?: "overloaded"}"
+            fallbackReason = "Primary model failure; ${diagnosis.kind}; action=${diagnosis.safeAction}"
             finalModelUsed = fallbackModelName
             Log.w(TAG, fallbackReason, e)
             runStream(fallbackModelName, true, FALLBACK_TIMEOUT_MS)
@@ -378,11 +383,27 @@ class QueenOrchestrator(
         val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
         val baseVerification = verificationStatusForResponse(finalText, fallbackUsed, finalModelUsed)
         val evaluation = coreIntelligence.evaluation.evaluate(finalText)
-        val verification = if (evaluation.passed) {
-            "$baseVerification | SELF_EVALUATION_PASS:${evaluation.score}"
-        } else {
-            "$baseVerification | SELF_EVALUATION_WARN:${evaluation.issues.joinToString(",")}"
+        val reasoningCheck = coreIntelligence.reasoning.check(finalText)
+        // Memory relevance is context, not independent factual evidence. Do not present
+        // a generated answer as verified merely because it used remembered context.
+        val uncertainty = coreIntelligence.uncertainty.assess(
+            answer = finalText,
+            evidenceCount = 0,
+            hasCurrentData = false,
+            containsExplicitAssumptions = listOf("assuming", "assumption", "if ").any {
+                finalText.contains(it, ignoreCase = true)
+            }
+        )
+        val qualityIssues = buildList {
+            addAll(evaluation.issues)
+            if (!reasoningCheck.passed) addAll(reasoningCheck.findings)
         }
+        val qualityStatus = if (qualityIssues.isEmpty()) {
+            "SELF_EVALUATION_PASS:${evaluation.score}"
+        } else {
+            "SELF_EVALUATION_WARN:${qualityIssues.joinToString(",")}"
+        }
+        val verification = "$baseVerification | $qualityStatus | UNCERTAINTY_${uncertainty.level}:${uncertainty.score} | NOT_INDEPENDENTLY_FACT_CHECKED"
         return QueenOrchestrationResult(
             text = finalText,
             trace = QueenExecutionTrace(

@@ -7,17 +7,13 @@ import com.example.core.model.ChatMessage
 import com.example.core.model.DefaultCatalog
 import com.example.core.model.MemoryRecord
 import com.example.core.model.QueenExecutionTrace
-import com.example.core.execution.AgentCouncilRuntime
 import com.example.core.execution.AgentTask
+import com.example.core.execution.AtlasExecutionRuntime
 import com.example.core.execution.AgentTaskResult
 import com.example.core.execution.AgentWorker
-import com.example.core.execution.AuthorizationDecision
 import com.example.core.execution.AtlasTool
-import com.example.core.execution.ToolAuthorizationPolicy
 import com.example.core.execution.ToolExecutionContext
-import com.example.core.execution.ToolExecutionEngine
 import com.example.core.execution.ToolExecutionOutcome
-import com.example.core.execution.ToolRegistry
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -67,39 +63,23 @@ data class QueenOrchestrationResult(
  * Executes Intent -> Context Retrieval -> Planning -> Model/Agent Selection ->
  * Streaming Execution -> Failover Recovery -> Verification -> Result Synthesis.
  */
-class QueenOrchestrator {
-
-    /** Phase 2 deterministic intelligence services used by QUEEN before execution. */
-    val coreIntelligence = CoreIntelligenceEngine()
-
-    /** QUEEN owns the runtime registry; platform layers register concrete tools. */
-    private val toolRegistry = ToolRegistry()
-    private val toolExecutionEngine = ToolExecutionEngine(
-        toolRegistry,
-        ToolAuthorizationPolicy { tool, context ->
-            if (tool.requiresApproval || context.parameters["approval_required"] == "true") {
-                AuthorizationDecision.REQUIRE_APPROVAL
-            } else {
-                AuthorizationDecision.ALLOW
-            }
-        }
-    )
-    private val agentCouncilRuntime = AgentCouncilRuntime(maxParallelAgents = 3)
-
-    fun registerTool(tool: AtlasTool): Boolean = toolRegistry.register(tool)
-
-    fun registeredTools() = toolRegistry.descriptors()
+class QueenOrchestrator(
+    /** The same runtime instance is injected into the ViewModel composition root. */
+    val executionRuntime: AtlasExecutionRuntime = AtlasExecutionRuntime()
+) {
+    fun registerTool(tool: AtlasTool): Boolean = executionRuntime.registerTool(tool)
+    fun registeredTools() = executionRuntime.registeredTools()
 
     suspend fun executeRegisteredTool(
         toolId: String,
         context: ToolExecutionContext,
         approvalGranted: Boolean = false
-    ): ToolExecutionOutcome = toolExecutionEngine.execute(toolId, context, approvalGranted)
+    ): ToolExecutionOutcome = executionRuntime.executeTool(toolId, context, approvalGranted)
 
     suspend fun executeAgentTasks(
         tasks: List<AgentTask>,
         worker: AgentWorker
-    ): List<AgentTaskResult> = agentCouncilRuntime.executeParallel(tasks, worker)
+    ): List<AgentTaskResult> = executionRuntime.executeAgentTasks(tasks, worker)
 
     private fun buildModel(
         modelName: String,
@@ -261,23 +241,18 @@ class QueenOrchestrator {
     }
 
     fun selectRelevantMemories(prompt: String, memories: List<MemoryRecord>, limit: Int = 5): List<MemoryRecord> {
-        if (memories.isEmpty() || limit <= 0) return emptyList()
-        val byId = memories.associateBy { it.id }
-        val candidates = memories.mapIndexed { index, memory ->
-            ContextDocument(
-                id = memory.id.ifBlank { "memory-$index" },
-                title = memory.title,
-                content = memory.content,
-                tags = memory.tags.toSet(),
-                importance = memory.importance.toInt(),
-                sensitive = memory.category.equals("SECRET", ignoreCase = true) ||
-                    memory.category.equals("CREDENTIAL", ignoreCase = true)
-            )
-        }
-        val ranked = coreIntelligence.context.rank(prompt, candidates, limit = limit)
-        return ranked.mapNotNull { match ->
-            byId[match.document.id] ?: memories.getOrNull(match.document.id.removePrefix("memory-").toIntOrNull() ?: -1)
-        }
+        if (memories.isEmpty()) return emptyList()
+        val terms = prompt.lowercase().split(Regex("[^a-z0-9]+")).filter { it.length >= 3 }.toSet()
+        return memories
+            .map { mem ->
+                val haystack = "${mem.title} ${mem.content} ${mem.tags.joinToString(" ")}".lowercase()
+                val matches = terms.count { it in haystack }
+                val score = matches * 4 + mem.importance.toInt()
+                mem to score
+            }
+            .sortedByDescending { it.second }
+            .take(limit)
+            .map { it.first }
     }
 
     private fun buildSystemPrompt(
@@ -422,19 +397,7 @@ class QueenOrchestrator {
                 runPlan(fallbackPlannerModel, FALLBACK_TIMEOUT_MS)
             }
             if (rawJson.isBlank()) return Result.failure(IllegalStateException("Planner returned empty output."))
-            val json = JSONObject(rawJson)
-            val stepsArray = json.optJSONArray("steps")
-            if (stepsArray != null) {
-                val steps = (0 until stepsArray.length()).map { index ->
-                    PlanStep(id = "step-${index + 1}", title = stepsArray.optString(index).trim())
-                }
-                val validated = coreIntelligence.planning.validateAndOrder(steps)
-                if (!validated.valid) return Result.failure(IllegalArgumentException(validated.errors.joinToString("; ")))
-                val normalized = org.json.JSONArray()
-                validated.orderedSteps.forEach { normalized.put(it.title) }
-                json.put("steps", normalized)
-            }
-            Result.success(json)
+            Result.success(JSONObject(rawJson))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

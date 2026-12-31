@@ -131,6 +131,37 @@ class ToolExecutionEngine(
     }
 }
 
+
+/** Shared execution runtime used by QUEEN and Android presentation layers. */
+class AtlasExecutionRuntime(
+    maxParallelAgents: Int = 3,
+    authorizationPolicy: ToolAuthorizationPolicy = ToolAuthorizationPolicy { tool, context ->
+        if (tool.requiresApproval || context.parameters["approval_required"] == "true") {
+            AuthorizationDecision.REQUIRE_APPROVAL
+        } else {
+            AuthorizationDecision.ALLOW
+        }
+    }
+) {
+    private val registry = ToolRegistry()
+    private val toolEngine = ToolExecutionEngine(registry, authorizationPolicy)
+    private val agentRuntime = AgentCouncilRuntime(maxParallelAgents)
+
+    fun registerTool(tool: AtlasTool): Boolean = registry.register(tool)
+    fun registeredTools(): List<ToolDescriptor> = registry.descriptors()
+
+    suspend fun executeTool(
+        toolId: String,
+        context: ToolExecutionContext,
+        approvalGranted: Boolean = false
+    ): ToolExecutionOutcome = toolEngine.execute(toolId, context, approvalGranted)
+
+    suspend fun executeAgentTasks(
+        tasks: List<AgentTask>,
+        worker: AgentWorker
+    ): List<AgentTaskResult> = agentRuntime.executeParallel(tasks, worker)
+}
+
 enum class MissionLifecycleState {
     QUEUED,
     PLANNING,

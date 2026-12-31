@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.core.execution.AgentCouncilRuntime
+import com.example.core.execution.AtlasExecutionRuntime
 import com.example.core.execution.AgentTask
 import com.example.core.execution.AgentTaskResult
 import com.example.core.execution.AuthorizationDecision
@@ -48,6 +49,22 @@ class MissionExecutionCoreTest {
         assertEquals(tool, registry.find("workspace.echo"))
         assertTrue(registry.unregister("workspace.echo"))
         assertFalse(registry.contains("workspace.echo"))
+    }
+
+    @Test
+    fun sharedExecutionRuntimeIsUsedByQueenAndViewModelFacingRegistry() = runBlocking {
+        val runtime = AtlasExecutionRuntime(maxParallelAgents = 2)
+        val queen = com.example.core.ai.QueenOrchestrator(runtime)
+        val tool = EchoTool()
+
+        assertTrue(queen.registerTool(tool))
+        assertEquals(listOf("workspace.echo"), runtime.registeredTools().map { it.id })
+        val result = runtime.executeTool(
+            "workspace.echo",
+            ToolExecutionContext("mission-1", "user-1", "/workspace", mapOf("message" to "shared"))
+        )
+        assertEquals(ToolExecutionStatus.SUCCEEDED, result.status)
+        assertEquals("shared", result.output)
     }
 
     @Test

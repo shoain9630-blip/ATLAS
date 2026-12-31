@@ -34,6 +34,8 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import org.json.JSONArray
+import org.json.JSONObject
 
 private const val TAG = "AtlasViewModel"
 
@@ -64,6 +66,7 @@ class AtlasViewModel(
     private val repository: AtlasFirestoreRepository,
     val prefs: WorkspacePrefsRepository,
     val vault: GuardianVault,
+    private val executionRuntime: AtlasExecutionRuntime,
     private val queen: QueenOrchestrator,
     private val providerAdapter: ExternalProviderAdapter,
     private val mediaEngine: MediaStudioAiEngine,
@@ -76,6 +79,7 @@ class AtlasViewModel(
 
     private var generationJob: Job? = null
     private var messageObserverJob: Job? = null
+    private var missionRestoreJob: Job? = null
 
     private fun <T> safeListState(flow: Flow<List<T>>): StateFlow<List<T>> =
         flow
@@ -192,6 +196,17 @@ class AtlasViewModel(
 
     init {
         registerTerminalTool()
+        missionRestoreJob = viewModelScope.launch {
+            missions.collect { records ->
+                if (_activeExecutionMission.value == null) {
+                    records.firstOrNull {
+                        it.status in setOf("QUEUED", "ACTIVE", "PAUSED") && it.executionSnapshotJson.isNotBlank()
+                    }?.let { record ->
+                        decodeExecutionMission(record)?.let { snapshot -> _activeExecutionMission.value = snapshot }
+                    }
+                }
+            }
+        }
         viewModelScope.launch {
             val displayName = Firebase.auth.currentUser?.displayName ?: "Operator"
             repository.ensureWorkspaceBootstrapped(displayName)
@@ -206,6 +221,7 @@ class AtlasViewModel(
     override fun onCleared() {
         generationJob?.cancel()
         messageObserverJob?.cancel()
+        missionRestoreJob?.cancel()
         voiceController.release()
         super.onCleared()
     }
@@ -477,7 +493,7 @@ class AtlasViewModel(
 
 
     private fun registerTerminalTool() {
-        queen.registerTool(object : AtlasTool {
+        executionRuntime.registerTool(object : AtlasTool {
             override val descriptor = ToolDescriptor(
                 id = "terminal.workspace", name = "ATLAS Workspace Terminal",
                 description = "Executes commands in the built-in workspace-confined terminal.",
@@ -500,7 +516,7 @@ class AtlasViewModel(
 
     fun executeTerminalTool(command: String, approvalGranted: Boolean = false): Job = viewModelScope.launch {
         val requiresApproval = requireTerminalApproval.value && terminalEngine.isDestructiveCommand(command)
-        val outcome = queen.executeRegisteredTool("terminal.workspace", ToolExecutionContext(
+        val outcome = executionRuntime.executeTool("terminal.workspace", ToolExecutionContext(
             missionId = _activeExecutionMission.value?.id.orEmpty(), userId = userId,
             workspaceRoot = prefs.workspaceRoot.absolutePath,
             parameters = mapOf("command" to command, "working_dir" to terminalDir.value.absolutePath,
@@ -513,19 +529,71 @@ class AtlasViewModel(
     }
 
     suspend fun executeAgentTasks(tasks: List<AgentTask>, worker: AgentWorker): List<AgentTaskResult> =
-        queen.executeAgentTasks(tasks, worker)
+        executionRuntime.executeAgentTasks(tasks, worker)
+
+    private fun encodeExecutionMission(snapshot: MissionSnapshot): String = JSONObject().apply {
+        put("id", snapshot.id)
+        put("title", snapshot.title)
+        put("state", snapshot.state.name)
+        put("createdAtMs", snapshot.createdAtMs)
+        put("updatedAtMs", snapshot.updatedAtMs)
+        put("error", snapshot.error.take(4000))
+        put("steps", JSONArray().apply {
+            snapshot.steps.take(100).forEach { step ->
+                put(JSONObject().apply {
+                    put("id", step.id)
+                    put("title", step.title.take(300))
+                    put("state", step.state.name)
+                    put("error", step.error.take(1000))
+                })
+            }
+        })
+    }.toString()
+
+    private fun decodeExecutionMission(record: MissionRecord): MissionSnapshot? = runCatching {
+        val json = JSONObject(record.executionSnapshotJson)
+        val encodedSteps = json.optJSONArray("steps") ?: JSONArray()
+        val steps = (0 until encodedSteps.length()).mapNotNull { index ->
+            encodedSteps.optJSONObject(index)?.let { step ->
+                MissionStepSnapshot(
+                    id = step.optString("id"), title = step.optString("title"),
+                    state = runCatching { MissionStepState.valueOf(step.optString("state")) }.getOrDefault(MissionStepState.PENDING),
+                    error = step.optString("error")
+                )
+            }
+        }
+        val fallbackState = when (record.status) {
+            "ACTIVE" -> MissionLifecycleState.RUNNING
+            "PAUSED" -> MissionLifecycleState.PAUSED
+            "FAILED" -> MissionLifecycleState.FAILED
+            "CANCELLED" -> MissionLifecycleState.CANCELLED
+            "COMPLETED" -> MissionLifecycleState.SUCCEEDED
+            else -> MissionLifecycleState.QUEUED
+        }
+        MissionSnapshot(
+            id = record.id,
+            title = json.optString("title", record.title),
+            state = runCatching { MissionLifecycleState.valueOf(json.optString("state")) }.getOrDefault(fallbackState),
+            steps = steps,
+            createdAtMs = json.optLong("createdAtMs", record.createdAt?.toDate()?.time ?: System.currentTimeMillis()),
+            updatedAtMs = json.optLong("updatedAtMs", record.updatedAt?.toDate()?.time ?: System.currentTimeMillis()),
+            error = json.optString("error", record.errorReport)
+        )
+    }.getOrNull()
 
     suspend fun createExecutionMission(goal: String, steps: List<String>, assignedAgents: List<String> = emptyList()): Result<MissionSnapshot> {
         val cleanGoal = goal.trim().take(4000)
         if (cleanGoal.isBlank()) return Result.failure(IllegalArgumentException("Mission goal is required."))
         val now = System.currentTimeMillis()
-        val draft = MissionSnapshot("", cleanGoal.lineSequence().first().take(200), MissionLifecycleState.QUEUED,
+        val draft = MissionSnapshot("mis_${java.util.UUID.randomUUID()}", cleanGoal.lineSequence().first().take(200), MissionLifecycleState.QUEUED,
             steps.take(100).mapIndexed { i, title -> MissionStepSnapshot("step-${i + 1}", title.take(300)) }, now, now)
         val saved = repository.saveMission(MissionRecord(
+            id = draft.id,
             title = draft.title, goal = cleanGoal, status = draft.state.toFirestoreMissionStatus(),
             assignedAgents = assignedAgents.distinct().take(10),
             stepsSummary = draft.steps.joinToString("\n") { "${it.id}|${it.title}|${it.state.name}" },
-            progress = draft.progressPercent.toLong()
+            progress = draft.progressPercent.toLong(),
+            executionSnapshotJson = encodeExecutionMission(draft)
         ))
         return saved.map { id -> draft.copy(id = id).also { _activeExecutionMission.value = it } }
     }
@@ -535,7 +603,9 @@ class AtlasViewModel(
         val updates = mapOf(
             "status" to snapshot.state.toFirestoreMissionStatus(),
             "stepsSummary" to snapshot.steps.joinToString("\n") { "${it.id}|${it.title}|${it.state.name}|${it.error}".take(500) }.take(8000),
-            "progress" to snapshot.progressPercent.toLong(), "errorReport" to snapshot.error.take(4000)
+            "progress" to snapshot.progressPercent.toLong(),
+            "errorReport" to snapshot.error.take(4000),
+            "executionSnapshotJson" to encodeExecutionMission(snapshot)
         )
         val result = repository.updateMission(snapshot.id, updates)
         if (result.isSuccess) _activeExecutionMission.value = snapshot
@@ -1134,13 +1204,16 @@ class AtlasViewModel(
         fun provideFactory(context: Context, userId: String): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 val app = context.applicationContext
+                val executionRuntime = AtlasExecutionRuntime(maxParallelAgents = 3)
+                val queen = QueenOrchestrator(executionRuntime)
                 AtlasViewModel(
                     appContext = app,
                     userId = userId,
                     repository = AtlasFirestoreRepository(app),
                     prefs = WorkspacePrefsRepository(app),
                     vault = GuardianVault(app),
-                    queen = QueenOrchestrator(),
+                    executionRuntime = executionRuntime,
+                    queen = queen,
                     providerAdapter = ExternalProviderAdapter(),
                     mediaEngine = MediaStudioAiEngine(),
                     gitHubService = GitHubService(),

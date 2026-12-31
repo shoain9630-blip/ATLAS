@@ -156,6 +156,7 @@ data class MissionRecord(
     val stepsSummary: String = "",
     val progress: Long = 0L,
     val errorReport: String = "",
+    val executionSnapshotJson: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

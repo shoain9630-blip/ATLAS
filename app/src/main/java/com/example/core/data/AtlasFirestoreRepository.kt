@@ -459,6 +459,7 @@ class AtlasFirestoreRepository(private val db: FirebaseFirestore) {
                 "stepsSummary" to mission.stepsSummary.take(8000),
                 "progress" to mission.progress.coerceIn(0L, 100L),
                 "errorReport" to mission.errorReport.take(4000).ifBlank { null },
+                "executionSnapshotJson" to mission.executionSnapshotJson.take(100_000).ifBlank { null },
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null }

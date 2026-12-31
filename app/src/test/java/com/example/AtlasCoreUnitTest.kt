@@ -73,6 +73,34 @@ class AtlasCoreUnitTest {
     }
 
     @Test
+    fun guardianVault_encryptsRotatesAndDeletesProviderCredentials() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val vault = GuardianVault(context)
+        val slot = "provider_api_key_vault_test"
+        val prefs = context.getSharedPreferences("atlas_guardian_vault_encrypted", Context.MODE_PRIVATE)
+        vault.removeSecret(slot)
+
+        val firstSecret = "atlas-provider-secret-version-one"
+        assertTrue(vault.putSecret(slot, firstSecret).isSuccess)
+        val firstCiphertext = prefs.getString(slot, null)
+        assertNotNull(firstCiphertext)
+        assertNotEquals(firstSecret, firstCiphertext)
+        assertEquals(firstSecret, vault.getSecret(slot))
+
+        val rotatedSecret = "atlas-provider-secret-version-two"
+        assertTrue(vault.putSecret(slot, rotatedSecret).isSuccess)
+        val rotatedCiphertext = prefs.getString(slot, null)
+        assertNotNull(rotatedCiphertext)
+        assertNotEquals(rotatedSecret, rotatedCiphertext)
+        assertNotEquals(firstCiphertext, rotatedCiphertext)
+        assertEquals(rotatedSecret, vault.getSecret(slot))
+
+        vault.removeSecret(slot)
+        assertFalse(vault.hasSecret(slot))
+        assertNull(vault.getSecret(slot))
+    }
+
+    @Test
     fun guardianVault_blocksLikelySecretsFromMemory() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val vault = GuardianVault(context)

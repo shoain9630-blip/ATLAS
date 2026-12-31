@@ -440,6 +440,7 @@ private fun ToolRuntimePanel(viewModel: AtlasViewModel) {
     var githubRepo by remember { mutableStateOf("") }
     var githubIssueTitle by remember { mutableStateOf("") }
     var githubIssueBody by remember { mutableStateOf("") }
+    var scheduleInterval by remember { mutableStateOf("15") }
     AtlasCard {
         Text("QUEEN Tool Registry", style = MaterialTheme.typography.titleMedium)
         Text(tools.size.toString() + " allowlisted tools • writes and destructive actions require approval", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -455,6 +456,12 @@ private fun ToolRuntimePanel(viewModel: AtlasViewModel) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { viewModel.submitToolRequest("github.verify_account", emptyMap()) }) { Text("Verify GitHub") }
             OutlinedButton(onClick = { viewModel.submitToolRequest("github.list_repositories", emptyMap()) }) { Text("List repos") }
+        }
+        OutlinedTextField(value = scheduleInterval, onValueChange = { scheduleInterval = it.filter(Char::isDigit).take(4) }, label = { Text("Background repeat interval (minutes; minimum 15)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { viewModel.runWorkspaceInventoryInBackground() }) { Text("Queue once") }
+            Button(onClick = { scheduleInterval.toLongOrNull()?.let(viewModel::scheduleWorkspaceInventory) }, enabled = (scheduleInterval.toLongOrNull() ?: 0L) >= 15L) { Text("Schedule") }
+            TextButton(onClick = { viewModel.cancelToolWorkflow("atlas-workspace-inventory") }) { Text("Cancel") }
         }
         OutlinedTextField(value = githubRepo, onValueChange = { githubRepo = it }, label = { Text("GitHub owner/repository") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(value = githubIssueTitle, onValueChange = { githubIssueTitle = it }, label = { Text("New issue title") }, singleLine = true, modifier = Modifier.fillMaxWidth())

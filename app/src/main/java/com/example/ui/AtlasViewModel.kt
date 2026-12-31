@@ -632,6 +632,28 @@ class AtlasViewModel(
         toolWorkflowScheduler.cancel(uniqueName)
     }
 
+    fun scheduleWorkspaceInventory(intervalMinutes: Long) {
+        val steps = listOf(ToolWorkflowStep(
+            id = "workspace-inventory",
+            title = "List workspace files",
+            request = com.example.core.tools.ToolRequest("workspace.list", mapOf("path" to "."), userId)
+        ))
+        runCatching { toolWorkflowScheduler.enqueuePeriodic("atlas-workspace-inventory", userId, prefs.workspaceRoot, steps, intervalMinutes) }
+            .onSuccess { _statusBanner.value = "Workspace inventory scheduled every " + intervalMinutes + " minutes." }
+            .onFailure { _statusBanner.value = it.message ?: "Could not schedule workspace inventory." }
+    }
+
+    fun runWorkspaceInventoryInBackground() {
+        val steps = listOf(ToolWorkflowStep(
+            id = "workspace-inventory",
+            title = "List workspace files",
+            request = com.example.core.tools.ToolRequest("workspace.list", mapOf("path" to "."), userId)
+        ))
+        runCatching { toolWorkflowScheduler.enqueueOnce("atlas-workspace-inventory-once", userId, prefs.workspaceRoot, steps) }
+            .onSuccess { _statusBanner.value = "Background workspace inventory queued." }
+            .onFailure { _statusBanner.value = it.message ?: "Could not queue workspace inventory." }
+    }
+
     fun executeTerminalTool(command: String, approvalGranted: Boolean = false): Job = viewModelScope.launch {
         val requiresApproval = requireTerminalApproval.value && terminalEngine.isDestructiveCommand(command)
         val outcome = queen.executeRegisteredTool("terminal.workspace", ToolExecutionContext(

@@ -89,6 +89,7 @@ class AtlasViewModel(
     private val terminalSessionStore = TerminalSessionStore(context)
     private val toolRuntime = ToolRuntimeCoordinator(context, queen, prefs.workspaceRoot, userId, gitHubService) { vault.getSecret(GuardianVault.KEY_GITHUB_TOKEN) }
     private val toolWorkflowScheduler = ToolWorkflowScheduler(context)
+    private val chatMissionScheduler = ChatMissionScheduler(context)
     val registeredTools: StateFlow<List<ToolDefinition>> = toolRuntime.tools
     val pendingToolApprovals: StateFlow<List<PendingToolApproval>> = toolRuntime.pendingApprovals
     val toolExecutionHistory: StateFlow<List<ToolExecutionAuditRecord>> = toolRuntime.history
@@ -398,7 +399,27 @@ class AtlasViewModel(
                     modelUsed = routePreview.selectedModel,
                     agentUsed = routePreview.agentName,
                     attachmentSummary = attachment?.label
-                )
+                ).getOrElse { throw it }
+
+                if (attachment == null && ChatIntentClassifier.isActionRequest(prompt)) {
+                    val mission = createExecutionMission(
+                        goal = prompt,
+                        steps = listOf("QUEEN planning", "Specialist agent execution", "Result verification")
+                    ).getOrElse { throw it }
+                    chatMissionScheduler.enqueue(chatId, mission.id, prompt)
+                    repository.addMessage(
+                        chatId = chatId,
+                        role = "system",
+                        content = "Task queued for background QUEEN execution. Mission: ${mission.id}. Progress and the final result will appear in this chat.",
+                        modelUsed = routePreview.selectedModel,
+                        agentUsed = "QUEEN AI",
+                        planSummary = "QUEUED; WorkManager owns execution; no agent step has started yet.",
+                        verificationStatus = "QUEUED"
+                    ).getOrElse { throw it }
+                    _streamingStatus.value = "Task queued for background execution..."
+                    _statusBanner.value = "Task queued. QUEEN will report progress in this chat."
+                    return@launch
+                }
 
                 val externalCandidates = ModelCenterRuntime.orderedProviders(
                     providers.value,
@@ -480,7 +501,7 @@ class AtlasViewModel(
                     fallbackUsed = result.trace.fallbackUsed,
                     planSummary = planText,
                     verificationStatus = result.trace.verificationStatus
-                )
+                ).getOrElse { throw it }
 
                 // Update agent stats if a council agent was selected
                 val completedAgentNames = result.trace.selectedAgent.split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
@@ -519,7 +540,9 @@ class AtlasViewModel(
                                 fingerprint = candidate.fingerprint,
                                 expiresAtEpochMs = candidate.expiresAtEpochMs,
                                 sourceChatId = chatId
-                            ))
+                            )).onFailure { error ->
+                                _statusBanner.value = "Memory update failed: ${error.localizedMessage ?: "storage error"}"
+                            }
                         } else {
                             repository.saveMemory(MemoryRecord(
                                 userId = userId,
@@ -535,7 +558,9 @@ class AtlasViewModel(
                                 summary = candidate.summary,
                                 expiresAtEpochMs = candidate.expiresAtEpochMs,
                                 fingerprint = candidate.fingerprint
-                            ))
+                            )).onFailure { error ->
+                                _statusBanner.value = "Memory save failed: ${error.localizedMessage ?: "storage error"}"
+                            }
                         }
                     }
                 }

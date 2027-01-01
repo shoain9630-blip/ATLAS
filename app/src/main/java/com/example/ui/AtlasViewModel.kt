@@ -90,7 +90,6 @@ class AtlasViewModel(
     private val toolRuntime = ToolRuntimeCoordinator(context, queen, prefs.workspaceRoot, userId, gitHubService) { vault.getSecret(GuardianVault.KEY_GITHUB_TOKEN) }
     private val toolWorkflowScheduler = ToolWorkflowScheduler(context)
     private val chatMissionScheduler = ChatMissionScheduler(context)
-    private val chatMissionScheduler = ChatMissionScheduler(context)
     val registeredTools: StateFlow<List<ToolDefinition>> = toolRuntime.tools
     val pendingToolApprovals: StateFlow<List<PendingToolApproval>> = toolRuntime.pendingApprovals
     val toolExecutionHistory: StateFlow<List<ToolExecutionAuditRecord>> = toolRuntime.history
@@ -417,15 +416,6 @@ class AtlasViewModel(
                         planSummary = "QUEUED; WorkManager owns execution; no agent step has started yet.",
                         verificationStatus = "QUEUED"
                     )
-                    _streamingStatus.value = "Task queued for background execution..."
-                    _statusBanner.value = "Task queued. QUEEN will report progress in this chat."
-                    return@launch
-                }
-
-                if (attachment == null && ChatIntentClassifier.isActionRequest(prompt)) {
-                    val mission = createExecutionMission(prompt, listOf("QUEEN planning", "Specialist agent execution", "Result verification")).getOrElse { throw it }
-                    chatMissionScheduler.enqueue(chatId, mission.id, prompt)
-                    repository.addMessage(chatId, "system", "Task queued for background QUEEN execution. Mission: ${mission.id}. Progress and the final result will appear in this chat.", routePreview.selectedModel, "QUEEN AI", planSummary = "QUEUED; WorkManager owns execution; no agent step has started yet.", verificationStatus = "QUEUED")
                     _streamingStatus.value = "Task queued for background execution..."
                     _statusBanner.value = "Task queued. QUEEN will report progress in this chat."
                     return@launch

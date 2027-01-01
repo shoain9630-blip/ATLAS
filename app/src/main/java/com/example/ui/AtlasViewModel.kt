@@ -399,7 +399,7 @@ class AtlasViewModel(
                     modelUsed = routePreview.selectedModel,
                     agentUsed = routePreview.agentName,
                     attachmentSummary = attachment?.label
-                )
+                ).getOrElse { throw it }
 
                 if (attachment == null && ChatIntentClassifier.isActionRequest(prompt)) {
                     val mission = createExecutionMission(
@@ -415,7 +415,7 @@ class AtlasViewModel(
                         agentUsed = "QUEEN AI",
                         planSummary = "QUEUED; WorkManager owns execution; no agent step has started yet.",
                         verificationStatus = "QUEUED"
-                    )
+                    ).getOrElse { throw it }
                     _streamingStatus.value = "Task queued for background execution..."
                     _statusBanner.value = "Task queued. QUEEN will report progress in this chat."
                     return@launch
@@ -501,7 +501,7 @@ class AtlasViewModel(
                     fallbackUsed = result.trace.fallbackUsed,
                     planSummary = planText,
                     verificationStatus = result.trace.verificationStatus
-                )
+                ).getOrElse { throw it }
 
                 // Update agent stats if a council agent was selected
                 val completedAgentNames = result.trace.selectedAgent.split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
@@ -540,7 +540,9 @@ class AtlasViewModel(
                                 fingerprint = candidate.fingerprint,
                                 expiresAtEpochMs = candidate.expiresAtEpochMs,
                                 sourceChatId = chatId
-                            ))
+                            )).onFailure { error ->
+                                _statusBanner.value = "Memory update failed: ${error.localizedMessage ?: "storage error"}"
+                            }
                         } else {
                             repository.saveMemory(MemoryRecord(
                                 userId = userId,
@@ -556,7 +558,9 @@ class AtlasViewModel(
                                 summary = candidate.summary,
                                 expiresAtEpochMs = candidate.expiresAtEpochMs,
                                 fingerprint = candidate.fingerprint
-                            ))
+                            )).onFailure { error ->
+                                _statusBanner.value = "Memory save failed: ${error.localizedMessage ?: "storage error"}"
+                            }
                         }
                     }
                 }

@@ -32,13 +32,30 @@ class ChatMissionWorker(context: Context, params: WorkerParameters) : CoroutineW
             require(stepTitles.isNotEmpty()) { "QUEEN returned no executable plan steps." }
             val agents = repo.observeAgents().first().filter { it.enabled }
             require(agents.isNotEmpty()) { "No enabled QUEEN specialist agents are available. Enable an agent and retry." }
+            repo.updateMission(missionId, mapOf("status" to "ACTIVE", "progress" to 10L, "stepsSummary" to stepTitles.mapIndexed { i, title -> "${i + 1}. $title|QUEUED" }.joinToString("\n")))
             event("Plan ready: ${stepTitles.size} steps. Assigning work to enabled specialist agents.")
             val tasks = stepTitles.mapIndexed { index, title ->
                 val agent = agents[index % agents.size]
                 AgentTask("step-${index + 1}", agent.id, title.take(160), "Goal: $goal\nAssigned step: $title\nReturn the concrete result, assumptions and any limits. Do not claim external actions or tests that were not performed.", if (index == 0) emptyList() else listOf("step-$index"))
             }
-            val results = queen.executeAgentTasks(tasks, queen.createModelAgentWorker(agents, emptyList()))
-            val failed = results.filterNot { it.success }
+            val delegate = queen.createModelAgentWorker(agents, emptyList())
+            val stepResults = mutableListOf<com.example.core.model.AgentTaskResult>()
+            val results = queen.executeAgentTasks(tasks, com.example.core.model.AgentWorker { task ->
+                val agentName = agents.firstOrNull { it.id == task.agentId }?.name ?: task.agentId
+                event("${agentName} started: ${task.title}")
+                val result = delegate.execute(task)
+                stepResults.add(result)
+                val done = stepResults.count { it.success && it.output.isNotBlank() }
+                val progress = 10L + (done * 85L / tasks.size)
+                val summary = tasks.map { planned ->
+                    val completed = stepResults.firstOrNull { it.taskId == planned.id }
+                    "${planned.title}|${when { completed == null -> "QUEUED"; completed.success && completed.output.isNotBlank() -> "COMPLETED"; else -> "FAILED" }}"
+                }.joinToString("\n")
+                repo.updateMission(missionId, mapOf("status" to "ACTIVE", "progress" to progress, "stepsSummary" to summary.take(8000)))
+                event(if (result.success && result.output.isNotBlank()) "${agentName} completed: ${task.title}" else "${agentName} failed: ${result.error.ifBlank { "No output returned" }}")
+                result
+            })
+            val failed = results.filterNot { it.success && it.output.isNotBlank() }
             val lines = results.mapIndexed { index, result ->
                 "${index + 1}. ${tasks[index].title} — ${if (result.success && result.output.isNotBlank()) "COMPLETED" else "FAILED"}"
             }

@@ -292,8 +292,11 @@ fun AtlasDrawerContent(
 
             Spacer(Modifier.height(10.dp))
             DrawerSectionLabel("INTELLIGENCE")
+            DrawerNavItem(AtlasDestination.QUEEN_DASHBOARD, Icons.Outlined.Hub, current, onSelect)
+            DrawerNavItem(AtlasDestination.ANALYTICS, Icons.Outlined.Analytics, current, onSelect)
             DrawerNavItem(AtlasDestination.MISSIONS, Icons.Outlined.RocketLaunch, current, onSelect)
             DrawerNavItem(AtlasDestination.AGENTS, Icons.Outlined.Groups, current, onSelect)
+            DrawerNavItem(AtlasDestination.COUNCIL_ROOM, Icons.Outlined.Forum, current, onSelect)
             DrawerNavItem(AtlasDestination.MODELS, Icons.Outlined.Memory, current, onSelect)
             DrawerNavItem(AtlasDestination.MEMORY, Icons.Outlined.Psychology, current, onSelect)
             DrawerNavItem(AtlasDestination.GENESIS_LAB, Icons.Outlined.Science, current, onSelect)
@@ -304,7 +307,9 @@ fun AtlasDrawerContent(
             DrawerNavItem(AtlasDestination.FILES, Icons.Outlined.FolderOpen, current, onSelect)
             DrawerNavItem(AtlasDestination.MEDIA_STUDIO, Icons.Outlined.AutoAwesome, current, onSelect)
             DrawerNavItem(AtlasDestination.AUTOMATION, Icons.Outlined.Schedule, current, onSelect)
+            DrawerNavItem(AtlasDestination.CONNECTIVITY, Icons.Outlined.Extension, current, onSelect)
             DrawerNavItem(AtlasDestination.GITHUB, Icons.Outlined.Code, current, onSelect)
+            DrawerNavItem(AtlasDestination.PHONE_OPERATOR, Icons.Outlined.SettingsVoice, current, onSelect)
             DrawerNavItem(AtlasDestination.TERMINAL, Icons.Outlined.Terminal, current, onSelect)
             DrawerNavItem(AtlasDestination.BROWSER, Icons.Outlined.Language, current, onSelect)
 
@@ -387,21 +392,23 @@ fun ToolsHubSheet(
     onSelectTool: (ToolHubAction) -> Unit
 ) {
     val tools = listOf(
-        ToolHubAction("Image Generation", "Nano Banana 2.1", Icons.Outlined.Image, AtlasDestination.MEDIA_STUDIO),
-        ToolHubAction("Image Editing", "Edit attached photo", Icons.Outlined.Tune, AtlasDestination.MEDIA_STUDIO),
-        ToolHubAction("Video Studio Brief", "Cut & grading plan", Icons.Outlined.Movie, AtlasDestination.MEDIA_STUDIO),
-        ToolHubAction("Web Research", "Browser + QUEEN", Icons.Outlined.Public, AtlasDestination.BROWSER),
-        ToolHubAction("Browser Automation", "Activity & extraction", Icons.Outlined.Language, AtlasDestination.BROWSER),
+        ToolHubAction("QUEEN Dashboard", "Supervisor & approvals", Icons.Outlined.Hub, AtlasDestination.QUEEN_DASHBOARD),
+        ToolHubAction("Token & Latency Charts", "Analytics & exports", Icons.Outlined.Analytics, AtlasDestination.ANALYTICS),
+        ToolHubAction("Council Debate", "Multi-agent deliberation", Icons.Outlined.Forum, AtlasDestination.COUNCIL_ROOM),
+        ToolHubAction("MCP & Composio Hub", "Connectors & Hinglish", Icons.Outlined.Extension, AtlasDestination.CONNECTIVITY),
+        ToolHubAction("Image Generation", "Nano Banana / Pro Image", Icons.Outlined.Image, AtlasDestination.MEDIA_STUDIO),
+        ToolHubAction("Audio & TTS Studio", "Gemini Flash TTS + WAV", Icons.Outlined.GraphicEq, AtlasDestination.MEDIA_STUDIO),
+        ToolHubAction("Video Composer", "Storyboard & keyframes", Icons.Outlined.Movie, AtlasDestination.MEDIA_STUDIO),
+        ToolHubAction("DevTools & DOM", "Console, CSS & JS eval", Icons.Outlined.BugReport, AtlasDestination.BROWSER),
+        ToolHubAction("Terminal Workbench", "Sandboxed /workspace", Icons.Outlined.Terminal, AtlasDestination.TERMINAL),
+        ToolHubAction("Repo Engineer", "GitHub/GitLab/PR & CI", Icons.Outlined.IntegrationInstructions, AtlasDestination.GITHUB),
         ToolHubAction("AutoDev Coding", "Projects & code gen", Icons.Outlined.Code, AtlasDestination.PROJECTS),
-        ToolHubAction("Terminal", "Sandboxed /workspace", Icons.Outlined.Terminal, AtlasDestination.TERMINAL),
         ToolHubAction("File Management", "Workspace files", Icons.Outlined.FolderOpen, AtlasDestination.FILES),
-        ToolHubAction("Document Analysis", "Attach & analyze", Icons.Outlined.Description, AtlasDestination.HOME, "Analyze the attached document and extract key technical decisions."),
-        ToolHubAction("GitHub", "Repos & issues REST", Icons.Outlined.IntegrationInstructions, AtlasDestination.GITHUB),
-        ToolHubAction("Automation", "Multi-step workflows", Icons.Outlined.Schedule, AtlasDestination.AUTOMATION),
+        ToolHubAction("Automation & Cron", "WorkManager & events", Icons.Outlined.Schedule, AtlasDestination.AUTOMATION),
+        ToolHubAction("Phone Operator", "EYES • EARS • HANDS • Call", Icons.Outlined.SettingsVoice, AtlasDestination.PHONE_OPERATOR),
         ToolHubAction("Agent Management", "Specialist Council", Icons.Outlined.Groups, AtlasDestination.AGENTS),
         ToolHubAction("Model Management", "Gemini / Qwen / Local", Icons.Outlined.Memory, AtlasDestination.MODELS),
-        ToolHubAction("Memory Management", "Memory Universe", Icons.Outlined.Psychology, AtlasDestination.MEMORY),
-        ToolHubAction("System Status", "Live health checks", Icons.Outlined.MonitorHeart, AtlasDestination.SYSTEM_STATUS)
+        ToolHubAction("Memory Management", "Memory Universe", Icons.Outlined.Psychology, AtlasDestination.MEMORY)
     )
 
     ModalBottomSheet(

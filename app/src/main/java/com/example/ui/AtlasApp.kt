@@ -7,12 +7,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.core.data.WorkspacePrefsRepository
 import com.example.core.model.AtlasDestination
 import com.example.ui.components.AtlasDrawerContent
 import com.example.ui.components.AtlasTopBar
 import com.example.ui.components.ToolsHubSheet
 import com.example.ui.screens.*
 import com.example.ui.theme.AtlasCoreTheme
+import com.example.ui.theme.ThemePreferences
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -29,8 +31,12 @@ fun AtlasApp() {
         onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
+    val context = LocalContext.current
+    val sharedPrefsRepo = remember(context) { WorkspacePrefsRepository(context.applicationContext) }
+    val preAuthTheme by sharedPrefsRepo.themePreferences.collectAsStateWithLifecycle(initialValue = ThemePreferences())
+
     if (currentUser == null) {
-        AtlasCoreTheme(themeMode = "DARK") {
+        AtlasCoreTheme(preferences = preAuthTheme) {
             AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
         }
     } else {
@@ -48,7 +54,7 @@ fun AtlasApp() {
 
 @Composable
 private fun AtlasWorkspaceShell(viewModel: AtlasViewModel) {
-    val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+    val themePrefs by viewModel.themePreferences.collectAsStateWithLifecycle()
     val destination by viewModel.currentDestination.collectAsStateWithLifecycle()
     val profile by viewModel.profile.collectAsStateWithLifecycle()
     val selectedModel by viewModel.selectedModelOverride.collectAsStateWithLifecycle()
@@ -67,7 +73,7 @@ private fun AtlasWorkspaceShell(viewModel: AtlasViewModel) {
         }
     }
 
-    AtlasCoreTheme(themeMode = themeMode) {
+    AtlasCoreTheme(preferences = themePrefs) {
         ModalNavigationDrawer(
             drawerState = drawerState,
             drawerContent = {
@@ -110,21 +116,26 @@ private fun AtlasWorkspaceShell(viewModel: AtlasViewModel) {
                 Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
                     when (destination) {
                         AtlasDestination.HOME -> CentralChatScreen(viewModel, initialDraft = draftPrompt)
+                        AtlasDestination.QUEEN_DASHBOARD -> QueenDashboardScreen(viewModel)
+                        AtlasDestination.ANALYTICS -> QueenAnalyticsScreen(viewModel)
                         AtlasDestination.HISTORY -> ChatListScreen(viewModel, "ALL")
                         AtlasDestination.PINNED -> ChatListScreen(viewModel, "PINNED")
                         AtlasDestination.ARCHIVED -> ChatListScreen(viewModel, "ARCHIVED")
                         AtlasDestination.SEARCH -> ChatListScreen(viewModel, "SEARCH")
                         AtlasDestination.MISSIONS -> MissionControlScreen(viewModel)
                         AtlasDestination.AGENTS -> AgentCouncilScreen(viewModel)
+                        AtlasDestination.COUNCIL_ROOM -> CouncilDeliberationScreen(viewModel)
                         AtlasDestination.MODELS -> ModelCenterScreen(viewModel)
                         AtlasDestination.MEMORY -> MemoryUniverseScreen(viewModel)
                         AtlasDestination.PROJECTS -> ProjectsFilesScreen(viewModel, showFilesTabFirst = false)
                         AtlasDestination.FILES -> ProjectsFilesScreen(viewModel, showFilesTabFirst = true)
                         AtlasDestination.MEDIA_STUDIO -> MediaStudioScreen(viewModel)
                         AtlasDestination.AUTOMATION -> AutomationEngineScreen(viewModel)
-                        AtlasDestination.GITHUB -> GitHubIntegrationScreen(viewModel)
-                        AtlasDestination.TERMINAL -> AtlasTerminalScreen(viewModel)
-                        AtlasDestination.BROWSER -> AtlasBrowserScreen(viewModel)
+                        AtlasDestination.CONNECTIVITY -> ConnectivityHubScreen(viewModel)
+                        AtlasDestination.GITHUB -> RepoEngineeringScreen(viewModel, initialTab = 0)
+                        AtlasDestination.PHONE_OPERATOR -> MultimodalOperatorScreen(viewModel)
+                        AtlasDestination.TERMINAL -> DevWorkbenchScreen(viewModel, initialTab = 0)
+                        AtlasDestination.BROWSER -> DevWorkbenchScreen(viewModel, initialTab = 1)
                         AtlasDestination.SETTINGS -> SettingsScreen(viewModel)
                         AtlasDestination.PROFILE -> ProfileScreen(viewModel)
                         AtlasDestination.SECURITY -> SecurityVaultScreen(viewModel)

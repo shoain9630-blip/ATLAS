@@ -6,12 +6,18 @@ object DefaultCatalog {
     const val MODEL_GEMINI_FLASH_LITE = "gemini-3.5-flash-lite"
     const val MODEL_GEMINI_FLASH = "gemini-3.8-flash"
     const val MODEL_NANO_BANANA = "gemini-nano-banana-2.1"
+    const val MODEL_PRO_IMAGE = "gemini-3-pro-image"
+    const val MODEL_FLASH_LITE_IMAGE = "gemini-3.1-flash-lite-image"
+    const val MODEL_GEMINI_TTS = "gemini-3.1-flash-tts-preview"
 
     val defaultGeminiModels = listOf(
         MODEL_GEMINI_HYDROGEN to "Gemini 4 Hydrogen — Flagship General / Coding / Multimodal (LOW Thinking)",
         MODEL_GEMINI_FLASH_LITE to "Gemini 3.5 Flash-Lite — Fast / Low-Latency / Automatic Fallback",
         MODEL_GEMINI_FLASH to "Gemini 3.8 Flash — Balanced Reasoning & Long Context",
-        MODEL_NANO_BANANA to "Gemini Nano Banana 2.1 — Image Generation & Editing"
+        MODEL_NANO_BANANA to "Gemini Nano Banana 2.1 — Image Generation & Editing",
+        MODEL_PRO_IMAGE to "Gemini 3 Pro Image — High-Fidelity Asset Production",
+        MODEL_FLASH_LITE_IMAGE to "Gemini 3.1 Flash-Lite Image — Fast Image Generation",
+        MODEL_GEMINI_TTS to "Gemini 3.1 Flash TTS — Low-Latency Speech Synthesis"
     )
 
     fun seedAgents(uid: String): List<AgentDefinition> = listOf(

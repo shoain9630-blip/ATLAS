@@ -117,6 +117,56 @@ class GuardianVault(context: Context) {
         return if (value.length <= 6) "••••••" else "${value.take(3)}••••••••${value.takeLast(3)}"
     }
 
+    fun encryptPayload(plainText: String): Result<String> {
+        return try {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
+            val iv = cipher.iv
+            val cipherBytes = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
+            val combined = ByteArray(1 + iv.size + cipherBytes.size)
+            combined[0] = iv.size.toByte()
+            System.arraycopy(iv, 0, combined, 1, iv.size)
+            System.arraycopy(cipherBytes, 0, combined, 1 + iv.size, cipherBytes.size)
+            Result.success(Base64.encodeToString(combined, Base64.NO_WRAP))
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to encrypt payload", e)
+            Result.failure(e)
+        }
+    }
+
+    fun decryptPayload(encodedCipher: String): Result<String> {
+        return try {
+            val combined = Base64.decode(encodedCipher, Base64.NO_WRAP)
+            if (combined.size < 2) return Result.failure(IllegalArgumentException("Ciphertext too short."))
+            val ivLen = combined[0].toInt() and 0xFF
+            if (combined.size <= 1 + ivLen) return Result.failure(IllegalArgumentException("Malformed IV header."))
+            val iv = combined.copyOfRange(1, 1 + ivLen)
+            val cipherBytes = combined.copyOfRange(1 + ivLen, combined.size)
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+            Result.success(String(cipher.doFinal(cipherBytes), Charsets.UTF_8))
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to decrypt payload", e)
+            Result.failure(e)
+        }
+    }
+
+    fun redactSecrets(text: String): String {
+        val patterns = listOf(
+            Regex("""sk-[A-Za-z0-9_\-]{16,}"""),
+            Regex("""ghp_[A-Za-z0-9]{20,}"""),
+            Regex("""github_pat_[A-Za-z0-9_]{20,}"""),
+            Regex("""glpat-[A-Za-z0-9_\-]{16,}"""),
+            Regex("""AIza[0-9A-Za-z_\-]{25,}"""),
+            Regex("""AKIA[0-9A-Z]{16}"""),
+            Regex("""Bearer\s+[A-Za-z0-9._\-]{16,}"""),
+            Regex("""-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----""")
+        )
+        var out = text
+        patterns.forEach { p -> out = p.replace(out, "[REDACTED_SECRET]") }
+        return out
+    }
+
     /**
      * Checks text before saving into Memory Universe or logs to prevent accidental secret leaks.
      */
@@ -125,6 +175,7 @@ class GuardianVault(context: Context) {
             Regex("""sk-[A-Za-z0-9_\-]{16,}"""),
             Regex("""ghp_[A-Za-z0-9]{20,}"""),
             Regex("""github_pat_[A-Za-z0-9_]{20,}"""),
+            Regex("""glpat-[A-Za-z0-9_\-]{16,}"""),
             Regex("""AIza[0-9A-Za-z_\-]{25,}"""),
             Regex("""AKIA[0-9A-Z]{16}"""),
             Regex("""-----BEGIN [A-Z ]*PRIVATE KEY-----""")
@@ -134,6 +185,8 @@ class GuardianVault(context: Context) {
 
     companion object {
         const val KEY_GITHUB_TOKEN = "github_pat_token"
+        const val KEY_COMPOSIO_API_KEY = "composio_api_key"
         fun providerKeySlot(providerId: String): String = "provider_api_key_$providerId"
+        fun mcpTokenSlot(serverId: String): String = "mcp_bearer_token_$serverId"
     }
 }

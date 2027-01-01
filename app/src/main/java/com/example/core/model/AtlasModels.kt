@@ -8,6 +8,9 @@ import com.google.firebase.firestore.ServerTimestamp
 
 enum class AtlasDestination(val route: String, val label: String) {
     HOME("home", "Home"),
+    QUEEN_DASHBOARD("queen_dashboard", "QUEEN Dashboard"),
+    ANALYTICS("analytics", "Analytics"),
+    COUNCIL_ROOM("council_room", "Council Room"),
     HISTORY("history", "Chat History"),
     PINNED("pinned", "Pinned Chats"),
     ARCHIVED("archived", "Archived Chats"),
@@ -20,6 +23,8 @@ enum class AtlasDestination(val route: String, val label: String) {
     FILES("files", "Files"),
     MEDIA_STUDIO("media_studio", "Media Studio"),
     AUTOMATION("automation", "Automation"),
+    PHONE_OPERATOR("phone_operator", "Operator"),
+    CONNECTIVITY("connectivity", "Connectors"),
     GITHUB("github", "GitHub"),
     TERMINAL("terminal", "Terminal"),
     BROWSER("browser", "Browser"),

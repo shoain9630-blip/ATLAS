@@ -87,8 +87,16 @@ class AtlasTerminalEngine(private val workspaceRoot: File) {
                   touch <file>         Create empty file
                   write <file> <text>  Write text to file
                   cat <file>           Read file contents
+                  head|tail <file> [n] Read first or last n lines
+                  wc <file>            Count lines, words, bytes
+                  grep <pat> <file>    Search lines matching text
+                  find <term>          Find files in sandbox
+                  tree                 Show directory tree
+                  cp|mv <src> <dst>    Copy or move file inside sandbox
+                  diff <f1> <f2>       Compare two files line by line
                   rm <file>            Delete file (requires approval if enabled)
                   echo <text>          Print text
+                  env                  Show sandbox environment variables
                   status               Show runtime & subsystem counts
                   agents               List enabled Agent Council members
                   models               List configured AI model providers
@@ -98,6 +106,7 @@ class AtlasTerminalEngine(private val workspaceRoot: File) {
             """.trimIndent()
             "pwd" -> label
             "whoami" -> "atlas-operator (sandbox)"
+            "env" -> "WORKSPACE=/workspace\nSHELL=atlas-sandbox\nUSER=atlas-operator\nHOME=/workspace\nCOLORTERM=truecolor"
             "uname" -> "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) • ${Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64"}"
             "date" -> SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.getDefault()).format(Date(ts))
             "echo" -> argStr
@@ -217,7 +226,119 @@ class AtlasTerminalEngine(private val workspaceRoot: File) {
                     }
                 }
             }
-            "git" -> "Git binary execution is not bundled in Android app sandbox. Use the GitHub screen for authenticated REST operations (repos, issues, inspection)."
+            "head", "tail" -> {
+                val tokens = argStr.split(Regex("\\s+")).filter { it.isNotBlank() }
+                val fileArg = tokens.firstOrNull().orEmpty()
+                val n = tokens.getOrNull(1)?.toIntOrNull()?.coerceIn(1, 200) ?: 10
+                val target = resolveInsideSandbox(currentDir, fileArg)
+                if (fileArg.isBlank() || target == null || !target.isFile) {
+                    isError = true; "$cmd: file not found in sandbox: $fileArg"
+                } else {
+                    val lines = target.readLines()
+                    (if (cmd == "head") lines.take(n) else lines.takeLast(n)).joinToString("\n")
+                }
+            }
+            "wc" -> {
+                val target = resolveInsideSandbox(currentDir, argStr)
+                if (argStr.isBlank() || target == null || !target.isFile) {
+                    isError = true; "wc: file not found in sandbox: $argStr"
+                } else {
+                    val text = target.readText()
+                    val lines = if (text.isEmpty()) 0 else text.lines().size
+                    val words = text.split(Regex("\\s+")).count { it.isNotBlank() }
+                    "$lines lines  $words words  ${target.length()} bytes  ${target.name}"
+                }
+            }
+            "grep" -> {
+                val tokens = argStr.split(Regex("\\s+"), limit = 2)
+                if (tokens.size < 2) {
+                    isError = true; "Usage: grep <pattern> <file>"
+                } else {
+                    val pat = tokens[0]
+                    val target = resolveInsideSandbox(currentDir, tokens[1].trim())
+                    if (target == null || !target.isFile) {
+                        isError = true; "grep: file not found: ${tokens[1]}"
+                    } else {
+                        val matches = target.readLines().mapIndexedNotNull { idx, line ->
+                            if (line.contains(pat, ignoreCase = true)) "${idx + 1}: $line" else null
+                        }
+                        if (matches.isEmpty()) "(no matches)" else matches.take(50).joinToString("\n")
+                    }
+                }
+            }
+            "find" -> {
+                val term = argStr.trim()
+                val found = currentDir.walkTopDown()
+                    .filter { it.canonicalFile != workspaceRoot.canonicalFile }
+                    .filter { term.isBlank() || it.name.contains(term, ignoreCase = true) }
+                    .take(80)
+                    .map { relativeLabel(it) }
+                    .toList()
+                if (found.isEmpty()) "(no matches)" else found.joinToString("\n")
+            }
+            "tree" -> {
+                val rootCan = workspaceRoot.canonicalFile
+                val items = currentDir.walkTopDown().maxDepth(4).sortedBy { it.path }.toList()
+                items.joinToString("\n") { f ->
+                    if (f.canonicalFile == currentDir.canonicalFile) relativeLabel(f)
+                    else {
+                        val rel = f.canonicalFile.relativeTo(currentDir.canonicalFile).path
+                        val depth = rel.count { it == File.separatorChar }
+                        "  ".repeat(depth + 1) + (if (f.isDirectory) "${f.name}/" else f.name)
+                    }
+                }.ifBlank { relativeLabel(rootCan) }
+            }
+            "cp", "mv" -> {
+                val tokens = argStr.split(Regex("\\s+"))
+                if (tokens.size < 2) {
+                    isError = true; "Usage: $cmd <source> <destination>"
+                } else {
+                    val src = resolveInsideSandbox(currentDir, tokens[0])
+                    val dst = resolveInsideSandbox(currentDir, tokens[1])
+                    if (src == null || dst == null) {
+                        isError = true; "$cmd: restricted to /workspace sandbox"
+                    } else if (!src.exists()) {
+                        isError = true; "$cmd: source not found: ${tokens[0]}"
+                    } else {
+                        dst.parentFile?.mkdirs()
+                        if (cmd == "cp") {
+                            src.copyTo(dst, overwrite = true)
+                            "Copied ${tokens[0]} -> ${relativeLabel(dst)}"
+                        } else {
+                            src.copyTo(dst, overwrite = true)
+                            src.delete()
+                            "Moved ${tokens[0]} -> ${relativeLabel(dst)}"
+                        }
+                    }
+                }
+            }
+            "diff" -> {
+                val tokens = argStr.split(Regex("\\s+"))
+                if (tokens.size < 2) {
+                    isError = true; "Usage: diff <file1> <file2>"
+                } else {
+                    val f1 = resolveInsideSandbox(currentDir, tokens[0])
+                    val f2 = resolveInsideSandbox(currentDir, tokens[1])
+                    if (f1 == null || f2 == null || !f1.isFile || !f2.isFile) {
+                        isError = true; "diff: both files must exist inside /workspace"
+                    } else {
+                        val a = f1.readLines()
+                        val b = f2.readLines()
+                        val maxLen = maxOf(a.size, b.size)
+                        val diffs = mutableListOf<String>()
+                        for (i in 0 until maxLen) {
+                            val la = a.getOrNull(i)
+                            val lb = b.getOrNull(i)
+                            if (la != lb) {
+                                if (la != null) diffs.add("-${i + 1}: $la")
+                                if (lb != null) diffs.add("+${i + 1}: $lb")
+                            }
+                        }
+                        if (diffs.isEmpty()) "Files are identical." else diffs.take(60).joinToString("\n")
+                    }
+                }
+            }
+            "git" -> "Git binary execution is not bundled in Android app sandbox. Use Universal Repo Connector & Autonomous Engineer for GitHub/GitLab/Bitbucket/Custom Git REST operations."
             else -> {
                 isError = true
                 "Unknown sandbox command '$cmd'. Type 'help' to see supported built-in commands."

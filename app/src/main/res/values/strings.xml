@@ -1,3 +1,13 @@
 <resources>
     <string name="app_name">Atlas Core</string>
+    <string name="accessibility_service_description">User-approved ATLAS HANDS assistant for executing requested UI taps, text entry into non-password fields, and navigation with visible logs and an Emergency Stop kill switch. Never monitors passwords or banking apps.</string>
+    <string name="mic_rationale_title_foreground">Microphone Access for EARS</string>
+    <string name="mic_rationale_title_background">Background Audio Listener Access</string>
+    <string name="mic_rationale_body_foreground">ATLAS EARS uses your microphone only while you actively record a short audio snippet or speak a command. Audio levels, BPM, SNR, and clipping are processed locally on your device.</string>
+    <string name="mic_rationale_body_background">Enabling the continuous background listener runs a visible foreground microphone service with a persistent notification and one-tap Stop button. It monitors local RMS energy levels only—no audio is uploaded in the background.</string>
+    <string name="mic_rationale_denied_body">Microphone permission was denied. You can enable it anytime in Android App Settings to use EARS audio analysis, speech recognition, or wake-word listening.</string>
+    <string name="mic_rationale_allow">Continue</string>
+    <string name="mic_rationale_not_now">Not Now</string>
+    <string name="mic_rationale_open_settings">Open Settings</string>
+    <string name="ears_waveform_content_desc">Real-time audio waveform visualizer showing microphone amplitude levels</string>
 </resources>

@@ -31,6 +31,7 @@ import com.example.core.model.IntegrationStatus
 import com.example.core.tools.BrowserIntelligence
 import com.example.ui.AtlasViewModel
 import com.example.ui.components.AtlasCard
+import com.example.ui.components.FloatingExportActionBar
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.AtlasMonoFont
 
@@ -160,7 +161,116 @@ fun GitHubIntegrationScreen(viewModel: AtlasViewModel) {
 
 @Composable
 fun AtlasTerminalScreen(viewModel: AtlasViewModel) {
-    TerminalSessionsScreen(viewModel)
+    BackHandler { viewModel.navigateTo(AtlasDestination.HOME) }
+    val history by viewModel.terminalHistory.collectAsStateWithLifecycle()
+    val currentDir by viewModel.terminalDir.collectAsStateWithLifecycle()
+    val requireApproval by viewModel.requireTerminalApproval.collectAsStateWithLifecycle()
+    var cmd by remember { mutableStateOf("") }
+    var pendingApprovalCmd by remember { mutableStateOf<String?>(null) }
+
+    val dirLabel = remember(currentDir) { viewModel.terminalEngine.relativeLabel(currentDir) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.weight(1f).fillMaxWidth()
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 84.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(history, key = { it.id }) { entry ->
+                        Column {
+                            if (entry.command.isNotBlank()) {
+                                Text(
+                                    text = "${entry.workingDir} $ ${entry.command}",
+                                    fontFamily = AtlasMonoFont,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            if (entry.output.isNotBlank()) {
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = entry.output,
+                                    fontFamily = AtlasMonoFont,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (entry.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+                FloatingExportActionBar(
+                    label = "Terminal Session",
+                    entryCount = history.size,
+                    onExport = { fmt, encrypted, redact ->
+                        viewModel.exportTerminalTranscript(fmt, encrypted, redact)
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 8.dp, vertical = 8.dp)
+                )
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf("help", "ls", "status", "agents", "models", "cat README.md", "clear").forEach { quick ->
+                AssistChip(onClick = { viewModel.runTerminalCommand(quick) }, label = { Text(quick, fontFamily = AtlasMonoFont) })
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = cmd,
+                onValueChange = { cmd = it },
+                placeholder = { Text("$dirLabel $ command...") },
+                singleLine = true,
+                textStyle = LocalTextStyle.current.copy(fontFamily = AtlasMonoFont),
+                modifier = Modifier.weight(1f).testTag("terminal_input_field")
+            )
+            FilledIconButton(
+                onClick = {
+                    val toRun = cmd.trim()
+                    cmd = ""
+                    if (requireApproval && viewModel.terminalEngine.isDestructiveCommand(toRun)) {
+                        pendingApprovalCmd = toRun
+                    } else {
+                        viewModel.runTerminalCommand(toRun)
+                    }
+                },
+                enabled = cmd.isNotBlank(),
+                modifier = Modifier.testTag("terminal_run_button")
+            ) {
+                Icon(Icons.Rounded.PlayArrow, contentDescription = "Execute command")
+            }
+        }
+    }
+
+    pendingApprovalCmd?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingApprovalCmd = null },
+            title = { Text("Terminal Approval Required") },
+            text = { Text("Allow destructive sandbox command?\n\n$target") },
+            confirmButton = {
+                TextButton(onClick = { viewModel.runTerminalCommand(target); pendingApprovalCmd = null }) { Text("Approve") }
+            },
+            dismissButton = { TextButton(onClick = { pendingApprovalCmd = null }) { Text("Deny") } }
+        )
+    }
 }
 
 @SuppressLint("SetJavaScriptEnabled")

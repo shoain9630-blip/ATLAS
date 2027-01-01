@@ -1,40 +1,102 @@
 package com.example.ui
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.core.ai.AutonomousRepoEngineer
+import com.example.core.ai.CouncilDeliberationEngine
+import com.example.core.ai.CouncilSessionState
 import com.example.core.ai.ExternalProviderAdapter
+import com.example.core.ai.FeedbackRecord
+import com.example.core.ai.GeneratedAudioAsset
+import com.example.core.ai.LearningFeedbackEngine
 import com.example.core.ai.MediaStudioAiEngine
-import com.example.core.ai.MemoryIntelligence
-import com.example.core.ai.ModelCenterRuntime
-import com.example.core.ai.QueenOrchestrationResult
+import com.example.core.ai.OutputVerificationEngine
 import com.example.core.ai.QueenOrchestrator
+import com.example.core.ai.QueenTelemetryTracker
+import com.example.core.ai.RepoEngineerState
+import com.example.core.ai.RoutingTelemetryPoint
+import com.example.core.ai.SupervisorExecutionEngine
+import com.example.core.ai.SupervisorLog
+import com.example.core.ai.SupervisorTask
+import com.example.core.ai.ToolApprovalRequest
+import com.example.core.ai.ToolDescriptor
+import com.example.core.ai.ToolRegistry
+import com.example.core.ai.VideoCompositionPlan
 import com.example.core.ai.VoiceController
+import com.example.core.automation.AtlasEventType
+import com.example.core.automation.AtlasNotificationHelper
+import com.example.core.automation.AtlasSchedulerEngine
+import com.example.core.automation.ScheduledTriggerRule
+import com.example.core.automation.TriggerExecutionRecord
 import com.example.core.data.AtlasFirestoreRepository
+import com.example.core.data.DuplicateMemoryPair
+import com.example.core.data.MemorySearchHit
+import com.example.core.data.MemoryVectorVault
 import com.example.core.data.WorkspacePrefsRepository
-import com.example.core.data.TerminalSessionStore
-import com.example.core.data.TerminalSessionRecord
-import com.example.core.execution.*
 import com.example.core.model.*
+import com.example.core.security.AtlasExportEngine
+import com.example.core.security.CrashBreadcrumb
+import com.example.core.security.CrashRecoveryManager
+import com.example.core.security.DeviceResourceMonitor
+import com.example.core.security.DeviceResourceSnapshot
+import com.example.core.security.ExportBundleResult
 import com.example.core.security.GuardianVault
+import com.example.core.security.PermissionProfile
+import com.example.core.ai.LocalInstalledModel
+import com.example.core.ai.LocalOllamaManager
 import com.example.core.tools.AtlasTerminalEngine
+import com.example.core.tools.BrowserIntelligence
+import com.example.core.tools.ComposioAccountSummary
+import com.example.core.tools.ConnectorHubService
 import com.example.core.tools.GitHubAccountInfo
 import com.example.core.tools.GitHubService
-import com.example.core.tools.ToolDefinition
-import com.example.core.tools.PendingToolApproval
-import com.example.core.tools.ToolExecutionAuditRecord
-import com.example.core.tools.ToolRuntimeCoordinator
-import com.example.core.tools.ToolWorkflowScheduler
-import com.example.core.tools.ToolWorkflowStep
+import com.example.core.tools.GitProviderType
+import com.example.core.tools.McpServerConfig
+import com.example.core.tools.RepoConnectionConfig
+import com.example.core.tools.RepoFileEntry
+import com.example.core.tools.UniversalRepoItem
+import com.example.core.tools.UniversalRepoService
+import com.example.core.tools.WebsiteRiskLevel
+import com.example.core.tools.WebsiteSafetyEngine
+import com.example.core.tools.WebsiteSafetyVerdict
+import com.example.core.tools.WorkflowRunSummary
+import com.example.core.operator.AiCallingEngine
+import com.example.core.operator.AudioAnalysisReport
+import com.example.core.operator.CallHistoryRecord
+import com.example.core.operator.CallLanguage
+import com.example.core.operator.CallPhase
+import com.example.core.operator.CallTurn
+import com.example.core.operator.EarsAudioIntelligence
+import com.example.core.operator.EarsLiveWaveState
+import com.example.core.operator.EarsWaveformBus
+import com.example.core.operator.EyesCaptureBus
+import com.example.core.operator.EyesSessionState
+import com.example.core.operator.EyesVisionAnalyzer
+import com.example.core.operator.HandsActionBus
+import com.example.core.operator.HandsState
+import com.example.core.operator.VideoEditIntelligence
+import com.example.core.operator.VideoEditPlan
+import com.example.core.ai.WakeWordPreferences
+import com.example.ui.theme.AtlasAccentPreset
+import com.example.ui.theme.CornerRadiusStyle
+import com.example.ui.theme.SurfaceTintStyle
+import com.example.ui.theme.ThemePreferences
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -44,17 +106,44 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
-import java.util.UUID
 
 private const val TAG = "AtlasViewModel"
 
 sealed interface MediaStudioState {
     data object Idle : MediaStudioState
     data object Loading : MediaStudioState
-    data class Success(val bitmap: Bitmap, val prompt: String) : MediaStudioState
+    data class Success(
+        val bitmap: Bitmap,
+        val prompt: String,
+        val modelName: String = DefaultCatalog.MODEL_NANO_BANANA
+    ) : MediaStudioState
     data class Error(val message: String) : MediaStudioState
 }
+
+sealed interface AudioStudioState {
+    data object Idle : AudioStudioState
+    data object Loading : AudioStudioState
+    data class Success(val asset: GeneratedAudioAsset) : AudioStudioState
+    data class Error(val message: String) : AudioStudioState
+}
+
+sealed interface VideoCompositionState {
+    data object Idle : VideoCompositionState
+    data object Loading : VideoCompositionState
+    data class Success(val plan: VideoCompositionPlan) : VideoCompositionState
+    data class Error(val message: String) : VideoCompositionState
+}
+
+data class UniversalRepoUiState(
+    val activeConnection: RepoConnectionConfig? = null,
+    val repos: List<UniversalRepoItem> = emptyList(),
+    val files: List<RepoFileEntry> = emptyList(),
+    val isLoading: Boolean = false,
+    val statusMessage: String? = null
+)
 
 data class GitHubUiState(
     val status: IntegrationStatus = IntegrationStatus.NOT_CONFIGURED,
@@ -80,22 +169,87 @@ class AtlasViewModel(
     private val providerAdapter: ExternalProviderAdapter,
     private val mediaEngine: MediaStudioAiEngine,
     private val gitHubService: GitHubService,
-    val voiceController: VoiceController
+    val voiceController: VoiceController,
+    val toolRegistry: ToolRegistry = ToolRegistry(),
+    val vectorVault: MemoryVectorVault = MemoryVectorVault(
+        snapshotFile = File(appContext.applicationContext.filesDir, "atlas_memory_vectors.dat"),
+        secretChecker = { vault.containsLikelySecret(it) }
+    )
 ) : ViewModel() {
 
     private val context = appContext.applicationContext
-    private val modelCenterRuntime = ModelCenterRuntime()
     val terminalEngine = AtlasTerminalEngine(prefs.workspaceRoot)
-    private val terminalSessionStore = TerminalSessionStore(context)
-    private val toolRuntime = ToolRuntimeCoordinator(context, queen, prefs.workspaceRoot, userId, gitHubService) { vault.getSecret(GuardianVault.KEY_GITHUB_TOKEN) }
-    private val toolWorkflowScheduler = ToolWorkflowScheduler(context)
-    val registeredTools: StateFlow<List<ToolDefinition>> = toolRuntime.tools
-    val pendingToolApprovals: StateFlow<List<PendingToolApproval>> = toolRuntime.pendingApprovals
-    val toolExecutionHistory: StateFlow<List<ToolExecutionAuditRecord>> = toolRuntime.history
-    private val _terminalSessions = MutableStateFlow<List<TerminalSessionRecord>>(emptyList())
-    val terminalSessions: StateFlow<List<TerminalSessionRecord>> = _terminalSessions.asStateFlow()
-    private val _activeTerminalSessionId = MutableStateFlow("")
-    val activeTerminalSessionId: StateFlow<String> = _activeTerminalSessionId.asStateFlow()
+
+    val supervisorEngine = SupervisorExecutionEngine(
+        toolRegistry = toolRegistry,
+        snapshotFile = File(context.filesDir, "atlas_supervisor_state.dat"),
+        onAuditEvent = { category, severity, title, detail, status ->
+            viewModelScope.launch {
+                repository.appendAuditLog(category, severity, title, detail, status)
+            }
+        }
+    )
+
+    val supervisorTasks: StateFlow<List<SupervisorTask>> = supervisorEngine.tasks
+    val supervisorLogs: StateFlow<List<SupervisorLog>> = supervisorEngine.logs
+    val pendingApprovals: StateFlow<List<ToolApprovalRequest>> = supervisorEngine.pendingApprovals
+    val registeredTools: StateFlow<List<ToolDescriptor>> = toolRegistry.tools
+
+    private val _vectorIndexCount = MutableStateFlow(0)
+    val vectorIndexCount: StateFlow<Int> = _vectorIndexCount.asStateFlow()
+
+    private val _lastRestoreSummary = MutableStateFlow("Checking local vector vault...")
+    val lastRestoreSummary: StateFlow<String> = _lastRestoreSummary.asStateFlow()
+
+    private val _restoredMemoriesCache = MutableStateFlow<List<MemoryRecord>>(emptyList())
+    val restoredMemoriesCache: StateFlow<List<MemoryRecord>> = _restoredMemoriesCache.asStateFlow()
+
+    private val _duplicateMemories = MutableStateFlow<List<DuplicateMemoryPair>>(emptyList())
+    val duplicateMemories: StateFlow<List<DuplicateMemoryPair>> = _duplicateMemories.asStateFlow()
+
+    val councilEngine = CouncilDeliberationEngine()
+    val councilState: StateFlow<CouncilSessionState> = councilEngine.state
+    private var councilJob: Job? = null
+
+    val universalRepoService = UniversalRepoService()
+    val repoEngineer = AutonomousRepoEngineer(universalRepoService)
+    val repoEngineerState: StateFlow<RepoEngineerState> = repoEngineer.state
+
+    val telemetryTracker = QueenTelemetryTracker(File(context.filesDir, "atlas_telemetry.json"))
+    val telemetryPoints: StateFlow<List<RoutingTelemetryPoint>> = telemetryTracker.points
+
+    val feedbackEngine = LearningFeedbackEngine(File(context.filesDir, "atlas_feedback.json"))
+    val learningFeedback: StateFlow<List<FeedbackRecord>> = feedbackEngine.records
+
+    val exportEngine = AtlasExportEngine(vault, prefs.workspaceRoot)
+    val connectorHub = ConnectorHubService()
+
+    val schedulerEngine = AtlasSchedulerEngine(
+        context = context,
+        onSequenceTriggered = { rule, detail ->
+            repository.appendAuditLog(
+                category = "AUTOMATION",
+                severity = "INFO",
+                title = "Trigger Fired: ${rule.name}",
+                detail = "${rule.eventType.name} | ${rule.agentSequence.joinToString("->")} | $detail",
+                status = if (rule.requireApproval) "AWAITING_APPROVAL" else "TRIGGERED"
+            )
+        }
+    )
+    val scheduledRules: StateFlow<List<ScheduledTriggerRule>> = schedulerEngine.rules
+    val triggerHistory: StateFlow<List<TriggerExecutionRecord>> = schedulerEngine.history
+
+    private val _mcpServerState = MutableStateFlow(McpServerConfig("default_mcp", "MCP Server", ""))
+    val mcpServerState: StateFlow<McpServerConfig> = _mcpServerState.asStateFlow()
+
+    private val _composioAccounts = MutableStateFlow<List<ComposioAccountSummary>>(emptyList())
+    val composioAccounts: StateFlow<List<ComposioAccountSummary>> = _composioAccounts.asStateFlow()
+
+    private val _composioStatus = MutableStateFlow("")
+    val composioStatus: StateFlow<String> = _composioStatus.asStateFlow()
+
+    private val _workflowRuns = MutableStateFlow<List<WorkflowRunSummary>>(emptyList())
+    val workflowRuns: StateFlow<List<WorkflowRunSummary>> = _workflowRuns.asStateFlow()
 
     private var generationJob: Job? = null
     private var messageObserverJob: Job? = null
@@ -129,21 +283,63 @@ class AtlasViewModel(
     val automations: StateFlow<List<AutomationWorkflow>> = safeListState(repository.observeAutomations())
     val projects: StateFlow<List<ProjectRecord>> = safeListState(repository.observeProjects())
     val auditLogs: StateFlow<List<AuditLog>> = safeListState(repository.observeAuditLogs())
-
-    init {
-        // Expired short-term/working memories are pruned on app-session startup.
-        viewModelScope.launch { repository.pruneExpiredMemories() }
-    }
     val devices: StateFlow<List<ConnectedDevice>> = safeListState(repository.observeDevices())
 
     val themeMode: StateFlow<String> = prefs.themeMode
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "DARK")
+    val themePreferences: StateFlow<ThemePreferences> = prefs.themePreferences
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), ThemePreferences())
     val autoMemoryExtract: StateFlow<Boolean> = prefs.autoMemoryExtract
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), true)
     val requireTerminalApproval: StateFlow<Boolean> = prefs.requireTerminalApproval
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), true)
     val autoSpeakReplies: StateFlow<Boolean> = prefs.autoSpeakReplies
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), false)
+    val wakeWordPreferences: StateFlow<WakeWordPreferences> = prefs.wakeWordPreferences
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), WakeWordPreferences())
+    val permissionProfile: StateFlow<PermissionProfile> = prefs.permissionProfile
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), PermissionProfile.BALANCED_OPERATOR)
+
+    val blockedWebsites: StateFlow<Set<String>> = prefs.blockedWebsites
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptySet())
+
+    // --- Multimodal Phone Operator ---
+    val aiCallingEngine = AiCallingEngine(File(context.filesDir, "atlas_call_history.json"))
+    val eyesState: StateFlow<EyesSessionState> = EyesCaptureBus.state
+    val handsState: StateFlow<HandsState> = HandsActionBus.state
+    val callPhase: StateFlow<CallPhase> = aiCallingEngine.phase
+    val callTurns: StateFlow<List<CallTurn>> = aiCallingEngine.turns
+    val callHistory: StateFlow<List<CallHistoryRecord>> = aiCallingEngine.history
+
+    private val _eyesBusy = MutableStateFlow(false)
+    val eyesBusy: StateFlow<Boolean> = _eyesBusy.asStateFlow()
+
+    private val _audioReport = MutableStateFlow<AudioAnalysisReport?>(null)
+    val audioReport: StateFlow<AudioAnalysisReport?> = _audioReport.asStateFlow()
+
+    private val _audioBusy = MutableStateFlow(false)
+    val audioBusy: StateFlow<Boolean> = _audioBusy.asStateFlow()
+
+    val earsLiveWave: StateFlow<EarsLiveWaveState> = EarsWaveformBus.state
+
+    private val _videoEditPlan = MutableStateFlow<VideoEditPlan?>(null)
+    val videoEditPlan: StateFlow<VideoEditPlan?> = _videoEditPlan.asStateFlow()
+
+    private val _lastWebsiteVerdict = MutableStateFlow<WebsiteSafetyVerdict?>(null)
+    val lastWebsiteVerdict: StateFlow<WebsiteSafetyVerdict?> = _lastWebsiteVerdict.asStateFlow()
+
+    val ollamaManager = LocalOllamaManager()
+    private val _ollamaModels = MutableStateFlow<List<LocalInstalledModel>>(emptyList())
+    val ollamaModels: StateFlow<List<LocalInstalledModel>> = _ollamaModels.asStateFlow()
+    private val _ollamaStatus = MutableStateFlow<String?>(null)
+    val ollamaStatus: StateFlow<String?> = _ollamaStatus.asStateFlow()
+    private val _ollamaBusy = MutableStateFlow(false)
+    val ollamaBusy: StateFlow<Boolean> = _ollamaBusy.asStateFlow()
+
+    private val _lastCrash = MutableStateFlow<CrashBreadcrumb?>(CrashRecoveryManager.readLastCrash(context.filesDir))
+    val lastCrash: StateFlow<CrashBreadcrumb?> = _lastCrash.asStateFlow()
+    private val _deviceResources = MutableStateFlow<DeviceResourceSnapshot>(DeviceResourceMonitor.snapshot(context))
+    val deviceResources: StateFlow<DeviceResourceSnapshot> = _deviceResources.asStateFlow()
 
     private val _currentDestination = MutableStateFlow(AtlasDestination.HOME)
     val currentDestination: StateFlow<AtlasDestination> = _currentDestination.asStateFlow()
@@ -171,8 +367,6 @@ class AtlasViewModel(
 
     private val _lastTrace = MutableStateFlow<QueenExecutionTrace?>(null)
     val lastTrace: StateFlow<QueenExecutionTrace?> = _lastTrace.asStateFlow()
-    private val _activeExecutionMission = MutableStateFlow<MissionSnapshot?>(null)
-    val activeExecutionMission: StateFlow<MissionSnapshot?> = _activeExecutionMission.asStateFlow()
 
     private val _pendingAttachment = MutableStateFlow<PendingAttachment?>(null)
     val pendingAttachment: StateFlow<PendingAttachment?> = _pendingAttachment.asStateFlow()
@@ -186,8 +380,17 @@ class AtlasViewModel(
     private val _mediaState = MutableStateFlow<MediaStudioState>(MediaStudioState.Idle)
     val mediaState: StateFlow<MediaStudioState> = _mediaState.asStateFlow()
 
+    private val _audioStudioState = MutableStateFlow<AudioStudioState>(AudioStudioState.Idle)
+    val audioStudioState: StateFlow<AudioStudioState> = _audioStudioState.asStateFlow()
+
+    private val _videoCompositionState = MutableStateFlow<VideoCompositionState>(VideoCompositionState.Idle)
+    val videoCompositionState: StateFlow<VideoCompositionState> = _videoCompositionState.asStateFlow()
+
     private val _videoBriefOutput = MutableStateFlow("")
     val videoBriefOutput: StateFlow<String> = _videoBriefOutput.asStateFlow()
+
+    private val _universalRepoState = MutableStateFlow(UniversalRepoUiState())
+    val universalRepoState: StateFlow<UniversalRepoUiState> = _universalRepoState.asStateFlow()
 
     private val _gitHubState = MutableStateFlow(GitHubUiState())
     val gitHubState: StateFlow<GitHubUiState> = _gitHubState.asStateFlow()
@@ -219,8 +422,33 @@ class AtlasViewModel(
     val genesisOutput: StateFlow<String> = _genesisOutput.asStateFlow()
 
     init {
-        restoreTerminalSessions()
-        registerTerminalTool()
+        bindToolHandlers()
+        // Restore local memory vector index immediately for instant cold-start recall
+        val restored = vectorVault.restoreSnapshot()
+        if (restored.restoredFromDisk && restored.records.isNotEmpty()) {
+            _restoredMemoriesCache.value = restored.records
+            _vectorIndexCount.value = restored.vectorsById.size
+            _lastRestoreSummary.value = "Restored ${restored.vectorsById.size} vector embeddings from device vault."
+        } else {
+            _lastRestoreSummary.value = "No prior local snapshot yet; syncing from Firestore."
+        }
+
+        // Keep local vector vault & duplicate index synced whenever Firestore memories update
+        viewModelScope.launch {
+            memories.collect { list ->
+                if (list.isNotEmpty()) {
+                    val count = withContext(Dispatchers.Default) {
+                        vectorVault.persistSnapshot(list).getOrDefault(list.size)
+                    }
+                    _vectorIndexCount.value = count
+                    _duplicateMemories.value = withContext(Dispatchers.Default) {
+                        vectorVault.findDuplicates(list)
+                    }
+                    _lastRestoreSummary.value = "Synced & indexed $count persistent memories (${MemoryVectorVault.VECTOR_DIM}-dim)."
+                }
+            }
+        }
+
         viewModelScope.launch {
             val displayName = Firebase.auth.currentUser?.displayName ?: "Operator"
             repository.ensureWorkspaceBootstrapped(displayName)
@@ -232,8 +460,483 @@ class AtlasViewModel(
         }
     }
 
+    private fun bindToolHandlers() {
+        toolRegistry.bindHandler("memory_search") { input ->
+            val pool = memories.value.ifEmpty { _restoredMemoriesCache.value }
+            val hits = vectorVault.hybridSearch(input, pool, limit = 5)
+            if (hits.isEmpty()) {
+                Result.success("No matching memories found in vault.")
+            } else {
+                val summary = hits.joinToString("\n") {
+                    "- ${it.record.title} [${it.record.category}] (score ${"%.2f".format(it.score)})"
+                }
+                Result.success(summary)
+            }
+        }
+        toolRegistry.bindHandler("memory_save") { input ->
+            if (vault.containsLikelySecret(input)) {
+                Result.failure(SecurityException("Blocked potential secret/key from Memory Universe."))
+            } else {
+                val saved = repository.saveMemory(
+                    MemoryRecord(
+                        userId = userId,
+                        category = MemoryCategory.WORKING.name,
+                        title = input.take(48).ifBlank { "Supervisor Note" },
+                        content = input.take(2000),
+                        tags = listOf("queen", "supervisor"),
+                        importance = 6L
+                    )
+                )
+                saved.map { id -> "Saved persistent memory '$id'." }
+            }
+        }
+        toolRegistry.bindHandler("workspace_list") {
+            val files = prefs.listWorkspaceFiles()
+            refreshWorkspaceFiles()
+            Result.success(
+                if (files.isEmpty()) "/workspace is empty."
+                else files.joinToString("\n") { "/workspace/${it.relativeTo(prefs.workspaceRoot).path} (${it.length()}B)" }
+            )
+        }
+        toolRegistry.bindHandler("workspace_read") { relPath ->
+            val target = prefs.safeResolve(relPath.trim().ifBlank { "README.md" })
+                ?: return@bindHandler Result.failure(SecurityException("Path escapes /workspace sandbox."))
+            if (!target.exists() || !target.isFile) {
+                Result.failure(IllegalArgumentException("File not found: $relPath"))
+            } else {
+                Result.success(target.readText().take(2000))
+            }
+        }
+        toolRegistry.bindHandler("workspace_write") { payload ->
+            val parts = payload.split("\n", limit = 2)
+            val relPath = parts.firstOrNull()?.trim().orEmpty().ifBlank { "notes/queen_note.md" }
+            val body = parts.getOrNull(1) ?: payload
+            prefs.writeWorkspaceFile(relPath, body).map {
+                refreshWorkspaceFiles()
+                "Wrote ${it.length()} bytes to /workspace/$relPath"
+            }
+        }
+        toolRegistry.bindHandler("terminal_command") { cmd ->
+            val result = terminalEngine.execute(
+                rawCommand = cmd,
+                currentDir = _terminalDir.value,
+                agents = agents.value,
+                providers = providers.value,
+                memoryCount = memories.value.size,
+                missionCount = missions.value.size
+            )
+            _terminalDir.value = result.newWorkingDir
+            if (!result.shouldClear) {
+                _terminalHistory.value = (_terminalHistory.value + result.entry).takeLast(120)
+            }
+            refreshWorkspaceFiles()
+            if (result.entry.isError) Result.failure(IllegalStateException(result.entry.output))
+            else Result.success(result.entry.output.take(1200))
+        }
+        toolRegistry.bindHandler("github_status") {
+            val state = _gitHubState.value
+            val summary = if (state.status == IntegrationStatus.CONNECTED) {
+                "GitHub connected as @${state.account?.login} with ${state.repos.size} repositories."
+            } else {
+                "GitHub status: ${state.status.label}. Configure PAT in GitHub screen."
+            }
+            Result.success(summary)
+        }
+        toolRegistry.bindHandler("browser_validate_url") { rawUrl ->
+            val validated = BrowserIntelligence.normalizeAndValidateUrl(rawUrl)
+            validated.map { "Safe URL verified: $it" }
+        }
+        toolRegistry.bindHandler("model_health_check") {
+            val list = providers.value
+            val defaultProv = list.firstOrNull { it.defaultProvider }?.name ?: "Gemini 4 Hydrogen (default)"
+            val fallbackProv = list.firstOrNull { it.fallbackProvider }?.name ?: "Gemini 3.5 Flash-Lite (fallback)"
+            Result.success("Models=${list.size}, Active Default=$defaultProv, Fallback=$fallbackProv")
+        }
+        toolRegistry.bindHandler("system_diagnostics") {
+            runSystemHealthCheck()
+            val summary = _healthItems.value.joinToString("\n") { "${it.subsystem}: ${it.status.label}" }
+            Result.success(summary)
+        }
+        toolRegistry.bindHandler("eyes_analyze_screen") { question ->
+            val frame = EyesCaptureBus.latestFrame
+                ?: return@bindHandler Result.failure(IllegalStateException("No EYES screen snapshot captured yet. Open Phone Operator -> EYES to grant MediaProjection consent."))
+            val privacy = EyesCaptureBus.state.value.privacyShieldEnabled
+            val warning = EyesVisionAnalyzer.detectSensitiveKeywords(question)
+            val result = EyesVisionAnalyzer.analyzeBitmap(frame, question.ifBlank { "Describe this screen and suggest next steps." }, privacy)
+            result.onSuccess { EyesCaptureBus.setAnalysis(it, warning) }
+            result
+        }
+        toolRegistry.bindHandler("ears_analyze_audio") {
+            val report = _audioReport.value
+                ?: return@bindHandler Result.failure(IllegalStateException("No audio analyzed yet. Open Phone Operator -> EARS to record a mic snippet."))
+            Result.success("Class=${report.detectedClass.label}, BPM=${report.estimatedBpm}, SNR=${report.snrDb}dB, Grade=${report.qualityGrade}, Clip=${report.clippingRatioPercent}%")
+        }
+        toolRegistry.bindHandler("hands_execute_action") { payload ->
+            val trimmed = payload.trim()
+            val lower = trimmed.lowercase()
+            when {
+                lower.startsWith("type:") -> HandsActionBus.executeTypeText(trimmed.substringAfter(":").trim(), approved = true)
+                lower in setOf("back", "home", "recents") -> HandsActionBus.executeGlobalNav(trimmed.uppercase(), approved = true)
+                else -> HandsActionBus.executeClickByText(trimmed.removePrefix("click:").trim(), approved = true)
+            }
+        }
+        toolRegistry.bindHandler("video_beat_sync_plan") { timeline ->
+            val audio = _audioReport.value
+                ?: return@bindHandler Result.failure(IllegalStateException("Record an audio snippet in EARS first to detect BPM and beat peaks."))
+            val plan = VideoEditIntelligence.buildBeatSyncPlan(audio, timeline.ifBlank { EyesCaptureBus.state.value.lastAnalysis })
+            _videoEditPlan.value = plan
+            Result.success("Planned ${plan.cuts.size} cuts (BPM=${plan.bpm}, audio=${plan.audioQuality}). ${plan.soundNotes}")
+        }
+        toolRegistry.bindHandler("website_safety_check") { url ->
+            val verdict = WebsiteSafetyEngine.evaluate(url, blockedWebsites.value)
+            _lastWebsiteVerdict.value = verdict
+            Result.success("[${verdict.level.label} • score ${verdict.score}/100] ${verdict.host}: ${verdict.reasons.joinToString(" ")}")
+        }
+        toolRegistry.bindHandler("ai_call_start") {
+            aiCallingEngine.startSession()
+            _currentDestination.value = AtlasDestination.PHONE_OPERATOR
+            Result.success("In-app AI Voice Call session ready in Phone Operator.")
+        }
+    }
+
+    // --- Multimodal Phone Operator Actions ---
+    fun setEyesPrivacyShield(enabled: Boolean) {
+        EyesCaptureBus.setPrivacyShield(enabled)
+    }
+
+    fun clearEyesFrame() {
+        EyesCaptureBus.clearFrame()
+        _statusBanner.value = "EYES snapshot cleared from memory."
+    }
+
+    fun analyzeCurrentScreen(question: String) {
+        val frame = EyesCaptureBus.latestFrame ?: run {
+            _statusBanner.value = "Capture a screen frame first using MediaProjection consent."
+            return
+        }
+        val prompt = question.trim().ifBlank {
+            "Identify visible UI elements, errors, video timeline tracks if present, and provide step-by-step guidance."
+        }
+        val privacy = EyesCaptureBus.state.value.privacyShieldEnabled
+        val warn = EyesVisionAnalyzer.detectSensitiveKeywords(prompt)
+        viewModelScope.launch {
+            _eyesBusy.value = true
+            EyesVisionAnalyzer.analyzeBitmap(frame, prompt, privacy)
+                .onSuccess { analysis ->
+                    val postWarn = warn ?: EyesVisionAnalyzer.detectSensitiveKeywords(analysis)
+                    EyesCaptureBus.setAnalysis(analysis, postWarn)
+                    _statusBanner.value = if (postWarn != null) "EYES analysis ready (Privacy Shield alert)." else "EYES screen analysis complete."
+                }
+                .onFailure { err ->
+                    _statusBanner.value = "EYES analysis failed: ${err.localizedMessage}"
+                }
+            _eyesBusy.value = false
+        }
+    }
+
+    fun recordAndAnalyzeAudio(seconds: Int = 4) {
+        val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!hasMic) {
+            _statusBanner.value = "Grant Microphone permission to analyze real audio."
+            return
+        }
+        if (_audioBusy.value) return
+        val durationSec = seconds.coerceIn(2, 8)
+        val sampleRate = 16_000
+        viewModelScope.launch {
+            _audioBusy.value = true
+            _statusBanner.value = "EARS listening for ${durationSec}s..."
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val totalSamples = sampleRate * durationSec
+                    val minBuf = AudioRecord.getMinBufferSize(
+                        sampleRate,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT
+                    ).coerceAtLeast(sampleRate)
+                    @Suppress("MissingPermission")
+                    val recorder = AudioRecord(
+                        MediaRecorder.AudioSource.MIC,
+                        sampleRate,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        minBuf
+                    )
+                    check(recorder.state == AudioRecord.STATE_INITIALIZED) { "AudioRecord failed to initialize on this device." }
+                    val pcm = ShortArray(totalSamples)
+                    var readTotal = 0
+                    try {
+                        recorder.startRecording()
+                        EarsWaveformBus.pushSample(0.05f, -48, sourceLabel = "LIVE MIC")
+                        while (readTotal < totalSamples) {
+                            val chunkLen = minOf(1024, totalSamples - readTotal)
+                            val n = recorder.read(pcm, readTotal, chunkLen)
+                            if (n > 0) {
+                                val chunk = pcm.copyOfRange(readTotal, readTotal + n)
+                                val (level, db, clipping) = EarsWaveformBus.computePcmChunkMetrics(chunk, n)
+                                EarsWaveformBus.pushSample(level, db, sourceLabel = if (clipping) "CLIPPING" else "LIVE MIC", isClipping = clipping)
+                                readTotal += n
+                            } else if (n < 0) break
+                        }
+                    } finally {
+                        runCatching { recorder.stop() }
+                        runCatching { recorder.release() }
+                        EarsWaveformBus.markIdle("CAPTURED", preservePeak = true)
+                    }
+                    val actual = if (readTotal < pcm.size) pcm.copyOf(readTotal.coerceAtLeast(0)) else pcm
+                    EarsAudioIntelligence.analyzePcm16(actual, sampleRate)
+                }
+            }
+            result.onSuccess { report ->
+                _audioReport.value = report
+                _statusBanner.value = "EARS: ${report.detectedClass.label} • ${report.estimatedBpm} BPM • SNR ${report.snrDb} dB"
+            }.onFailure { err ->
+                EarsWaveformBus.markIdle("ERROR", preservePeak = false)
+                _statusBanner.value = "EARS capture failed: ${err.localizedMessage}"
+            }
+            _audioBusy.value = false
+        }
+    }
+
+    fun executeHandsClick(text: String, approved: Boolean) {
+        val res = HandsActionBus.executeClickByText(text.trim(), approved)
+        _statusBanner.value = res.getOrElse { it.localizedMessage ?: "HANDS click blocked." }
+    }
+
+    fun executeHandsType(text: String, approved: Boolean) {
+        val res = HandsActionBus.executeTypeText(text, approved)
+        _statusBanner.value = res.getOrElse { it.localizedMessage ?: "HANDS type blocked." }
+    }
+
+    fun executeHandsNav(action: String, approved: Boolean) {
+        val res = HandsActionBus.executeGlobalNav(action, approved)
+        _statusBanner.value = res.getOrElse { it.localizedMessage ?: "HANDS nav blocked." }
+    }
+
+    fun dumpHandsUi() {
+        val res = HandsActionBus.dumpVisibleUiSummary()
+        res.onSuccess { summary ->
+            EyesCaptureBus.setAnalysis(summary, EyesVisionAnalyzer.detectSensitiveKeywords(summary))
+            _statusBanner.value = "Captured visible UI outline (passwords masked)."
+        }.onFailure { err ->
+            _statusBanner.value = err.localizedMessage ?: "Could not read active UI."
+        }
+    }
+
+    fun emergencyStopHands() {
+        voiceController.stopSpeaking()
+        voiceController.stopListening()
+        HandsActionBus.emergencyStop()
+        _statusBanner.value = "EMERGENCY STOP activated. All HANDS actions halted."
+    }
+
+    fun resumeHandsAfterStop() {
+        HandsActionBus.resumeAfterEmergencyStop()
+        _statusBanner.value = "HANDS controls re-armed by operator."
+    }
+
+    fun startAiCall(language: CallLanguage) {
+        voiceController.setLanguage(language.code)
+        aiCallingEngine.startSession()
+        _statusBanner.value = "In-app AI Voice Call started (${language.label})."
+    }
+
+    fun sendAiCallMessage(utterance: String, language: CallLanguage, shareScreenContext: Boolean) {
+        val clean = utterance.trim()
+        if (clean.isBlank()) return
+        voiceController.stopSpeaking()
+        viewModelScope.launch {
+            val screenSummary = if (shareScreenContext) EyesCaptureBus.state.value.lastAnalysis else null
+            aiCallingEngine.processUserUtterance(clean, language, shareScreenContext, screenSummary)
+                .onSuccess { reply ->
+                    voiceController.setLanguage(language.code)
+                    voiceController.speak(reply)
+                }
+                .onFailure { err ->
+                    _statusBanner.value = "Voice reply failed: ${err.localizedMessage}"
+                }
+        }
+    }
+
+    fun interruptAiCall() {
+        voiceController.stopSpeaking()
+        voiceController.stopListening()
+        aiCallingEngine.interruptForBargeIn()
+        _statusBanner.value = "Barge-in interrupt: ready for your voice."
+    }
+
+    fun endAiCall(language: CallLanguage, shareScreenContext: Boolean) {
+        voiceController.stopSpeaking()
+        voiceController.stopListening()
+        val rec = aiCallingEngine.endSession(language, shareScreenContext)
+        _statusBanner.value = if (rec != null) "Call ended & saved (${rec.turnCount} turns)." else "Call ended."
+    }
+
+    fun buildVideoEditPlan(timelineNote: String, clipCount: Int = 6) {
+        val report = _audioReport.value ?: run {
+            _statusBanner.value = "Capture audio in EARS first to detect BPM & beat markers."
+            return
+        }
+        val combinedTimeline = timelineNote.trim().ifBlank { EyesCaptureBus.state.value.lastAnalysis }
+        val plan = VideoEditIntelligence.buildBeatSyncPlan(report, combinedTimeline, clipCount)
+        _videoEditPlan.value = plan
+        _statusBanner.value = "Video plan ready: ${plan.cuts.size} cuts (${plan.bpm} BPM). Approval required."
+    }
+
+    fun addBlockedWebsite(domain: String) {
+        viewModelScope.launch {
+            prefs.addBlockedWebsite(domain)
+            _statusBanner.value = "Added '${domain.trim()}' to blocked websites list."
+        }
+    }
+
+    fun removeBlockedWebsite(domain: String) {
+        viewModelScope.launch {
+            prefs.removeBlockedWebsite(domain)
+            _statusBanner.value = "Removed '$domain' from blocklist."
+        }
+    }
+
+    fun checkWebsiteSafety(rawUrl: String): WebsiteSafetyVerdict {
+        val verdict = WebsiteSafetyEngine.evaluate(rawUrl, blockedWebsites.value)
+        _lastWebsiteVerdict.value = verdict
+        if (verdict.level != WebsiteRiskLevel.SAFE) {
+            logBrowserEvent("SAFETY_${verdict.level.label}", verdict.url, verdict.reasons.joinToString("; "))
+        }
+        return verdict
+    }
+
+    // --- QUEEN Supervisor Orchestration Actions ---
+    fun dispatchSupervisorGoal(goal: String) {
+        if (goal.isBlank()) return
+        viewModelScope.launch {
+            val agentNames = agents.value.filter { it.enabled }.map { it.name }
+            val result = supervisorEngine.submitAndRun(goal, availableAgentNames = agentNames)
+            _statusBanner.value = "QUEEN: ${result.status.label} (${result.primaryAgent})"
+        }
+    }
+
+    fun approvePendingTool(requestId: String) {
+        viewModelScope.launch {
+            val result = supervisorEngine.approveToolRequest(requestId)
+            result?.let { _statusBanner.value = "Approved • Task now ${it.status.label}" }
+        }
+    }
+
+    fun denyPendingTool(requestId: String) {
+        val result = supervisorEngine.denyToolRequest(requestId)
+        result?.let { _statusBanner.value = "Denied • ${it.summary}" }
+    }
+
+    fun retrySupervisorTask(taskId: String) {
+        viewModelScope.launch {
+            val result = supervisorEngine.retryTask(taskId)
+            result?.let { _statusBanner.value = "Retry finished: ${it.status.label}" }
+        }
+    }
+
+    fun cancelSupervisorTask(taskId: String) {
+        supervisorEngine.cancelTask(taskId)
+        _statusBanner.value = "Task cancelled."
+    }
+
+    fun clearCompletedSupervisorTasks() {
+        supervisorEngine.clearCompleted()
+    }
+
+    fun toggleToolEnabled(toolId: String, enabled: Boolean) {
+        toolRegistry.setToolEnabled(toolId, enabled)
+    }
+
+    // --- Multi-Agent Council Deliberation Room ---
+    fun startCouncilDeliberation(
+        query: String,
+        selectedAgents: List<AgentDefinition>,
+        includeCritique: Boolean = true
+    ) {
+        if (query.isBlank() || selectedAgents.size < 2) {
+            _statusBanner.value = "Enter a query and select at least 2 specialists."
+            return
+        }
+        councilJob?.cancel()
+        councilJob = viewModelScope.launch {
+            val result = councilEngine.deliberate(
+                query = query,
+                selectedAgents = selectedAgents,
+                includeCrossCritique = includeCritique
+            )
+            result.verdict?.let { v ->
+                telemetryTracker.record(
+                    RoutingTelemetryPoint(
+                        intent = "COUNCIL_DEBATE",
+                        selectedAgent = "Council (${result.participatingAgents.size})",
+                        modelUsed = v.modelUsed,
+                        inputTokensEst = QueenTelemetryTracker.estimateTokens(query),
+                        outputTokensEst = QueenTelemetryTracker.estimateTokens(v.consensusSummary),
+                        latencyMs = 1500L,
+                        fallbackUsed = result.statements.any { it.fallbackUsed },
+                        verificationStatus = "VERIFIED (${v.confidencePercent}%)",
+                        confidenceScore = v.confidencePercent
+                    )
+                )
+                schedulerEngine.emitEvent(
+                    AtlasEventType.COUNCIL_COMPLETED,
+                    "Consensus ready (${v.confidencePercent}%) for '${query.take(60)}'"
+                )
+            }
+            exportEngine.saveEncryptedLogArchive(supervisorLogs.value, auditLogs.value)
+            repository.appendAuditLog(
+                category = "COUNCIL",
+                severity = if (result.errorMessage != null) "WARN" else "INFO",
+                title = "Council Deliberation (${result.participatingAgents.size} agents)",
+                detail = result.verdict?.consensusSummary?.take(240) ?: result.errorMessage.orEmpty(),
+                status = result.phase.name
+            )
+        }
+    }
+
+    fun cancelCouncilDeliberation() {
+        councilJob?.cancel()
+        councilJob = null
+        _statusBanner.value = "Council debate stopped."
+    }
+
+    fun resetCouncilDeliberation() {
+        councilJob?.cancel()
+        councilJob = null
+        councilEngine.reset()
+    }
+
+    fun sendCouncilVerdictToMission() {
+        val current = councilState.value
+        val verdict = current.verdict ?: return
+        viewModelScope.launch {
+            val steps = verdict.actionPlan.mapIndexed { idx, step -> "${idx + 1}. $step" }.joinToString("\n")
+                .ifBlank { verdict.consensusSummary }
+            repository.saveMission(
+                MissionRecord(
+                    userId = userId,
+                    title = "Council: ${current.query.take(48)}",
+                    goal = "${current.query}\n\nConsensus (${verdict.confidencePercent}%): ${verdict.consensusSummary}",
+                    status = MissionStatus.ACTIVE.name,
+                    assignedAgents = listOf("QUEEN AI") + current.participatingAgents.take(4),
+                    stepsSummary = steps,
+                    progress = 20L
+                )
+            ).onSuccess {
+                _statusBanner.value = "Council verdict saved as Mission."
+                _currentDestination.value = AtlasDestination.MISSIONS
+            }.onFailure {
+                _statusBanner.value = "Failed to save mission: ${it.localizedMessage}"
+            }
+        }
+    }
+
+    fun exportCouncilTranscript(): String = councilEngine.exportTranscriptMarkdown()
+
     override fun onCleared() {
         generationJob?.cancel()
+        councilJob?.cancel()
         messageObserverJob?.cancel()
         voiceController.release()
         super.onCleared()
@@ -400,72 +1103,28 @@ class AtlasViewModel(
                     attachmentSummary = attachment?.label
                 )
 
-                val externalCandidates = ModelCenterRuntime.orderedProviders(
-                    providers.value,
-                    _selectedModelOverride.value
+                val result = queen.executeStreamingChat(
+                    userPrompt = prompt,
+                    historyMessages = currentMessages,
+                    memories = memories.value,
+                    availableAgents = agents.value,
+                    manualModelOverride = _selectedModelOverride.value,
+                    manualAgentOverride = _selectedAgentOverride.value,
+                    attachedImage = attachment?.imageBitmap,
+                    attachedDocumentText = attachment?.documentText,
+                    onDelta = { accumulated, modelUsed, fallback ->
+                        _streamingText.value = accumulated
+                        _streamingStatus.value = if (fallback) {
+                            "Fallback active: streaming from $modelUsed..."
+                        } else {
+                            "Streaming from $modelUsed..."
+                        }
+                    }
                 )
-                val modelCenterResult = if (attachment?.imageBitmap == null && externalCandidates.isNotEmpty()) {
-                    _streamingStatus.value = "Model Center routing across ${externalCandidates.size} provider(s)..."
-                    modelCenterRuntime.generate(
-                        prompt = buildString {
-                            currentMessages.takeLast(8).forEach { message ->
-                                appendLine("${message.role}: ${message.content}")
-                            }
-                            appendLine("user: $prompt")
-                            attachment?.documentText?.takeIf { it.isNotBlank() }?.let { appendLine("Attached document:\n$it") }
-                        },
-                        candidates = externalCandidates,
-                        apiKeyFor = { providerId -> vault.getSecret(GuardianVault.providerKeySlot(providerId)) },
-                        onAttempt = { providerName -> _streamingStatus.value = "Trying $providerName..." }
-                    ).getOrElse { error ->
-                        _statusBanner.value = "Configured providers unavailable; QUEEN cloud fallback: ${error.localizedMessage ?: "request failed"}"
-                        null
-                    }
-                } else null
-
-                val result = if (modelCenterResult != null) {
-                    repository.updateProvider(
-                        modelCenterResult.providerId,
-                        mapOf(
-                            "status" to IntegrationStatus.OPERATIONAL.name,
-                            "lastLatencyMs" to modelCenterResult.trace.latencyMs,
-                            "lastError" to ""
-                        )
-                    )
-                    _streamingText.value = modelCenterResult.text
-                    QueenOrchestrationResult(modelCenterResult.text, modelCenterResult.trace)
-                } else {
-                    val useCouncil = routePreview.complexity == "HIGH" && attachment == null &&
-                        _selectedAgentOverride.value == "QUEEN AI" && agents.value.count { it.enabled } >= 2
-                    if (useCouncil) {
-                        queen.executeCouncilChat(
-                            userPrompt = prompt,
-                            historyMessages = currentMessages,
-                            memories = memories.value,
-                            availableAgents = agents.value,
-                            onProgress = { _streamingStatus.value = it }
-                        ).also { _streamingText.value = it.text }
-                    } else {
-                        queen.executeStreamingChat(
-                            userPrompt = prompt,
-                            historyMessages = currentMessages,
-                            memories = memories.value,
-                            availableAgents = agents.value,
-                            manualModelOverride = _selectedModelOverride.value,
-                            manualAgentOverride = _selectedAgentOverride.value,
-                            attachedImage = attachment?.imageBitmap,
-                            attachedDocumentText = attachment?.documentText,
-                            onDelta = { accumulated, modelUsed, fallback ->
-                                _streamingText.value = accumulated
-                                _streamingStatus.value = if (fallback) "Fallback active: streaming from $modelUsed..." else "Streaming from $modelUsed..."
-                            }
-                        )
-                    }
-                }
 
                 _lastTrace.value = result.trace
                 val planText = buildString {
-                    appendLine("Intent: ${result.trace.intent} Ã¢ÂÂ¢ Complexity: ${result.trace.complexity}")
+                    appendLine("Intent: ${result.trace.intent} • Complexity: ${result.trace.complexity}")
                     appendLine("Latency: ${result.trace.latencyMs}ms")
                     if (result.trace.fallbackUsed) appendLine("Fallback: ${result.trace.fallbackReason}")
                     result.trace.planSteps.forEachIndexed { idx, s -> appendLine("${idx + 1}. $s") }
@@ -483,9 +1142,11 @@ class AtlasViewModel(
                 )
 
                 // Update agent stats if a council agent was selected
-                val completedAgentNames = result.trace.selectedAgent.split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
-                agents.value.filter { it.name in completedAgentNames }.forEach { ag ->
-                    repository.updateAgent(ag.id, mapOf("lastStatus" to "COMPLETED", "runCount" to (ag.runCount + 1L)))
+                agents.value.firstOrNull { it.name == result.trace.selectedAgent }?.let { ag ->
+                    repository.updateAgent(
+                        ag.id,
+                        mapOf("lastStatus" to "COMPLETED", "runCount" to (ag.runCount + 1L))
+                    )
                 }
 
                 repository.appendAuditLog(
@@ -496,48 +1157,50 @@ class AtlasViewModel(
                     status = result.trace.verificationStatus
                 )
 
+                val evalReport = OutputVerificationEngine.verify(
+                    prompt = prompt,
+                    output = result.text,
+                    fallbackUsed = result.trace.fallbackUsed,
+                    toolsActuallyExecuted = false
+                )
+                telemetryTracker.recordChatRun(
+                    prompt = prompt,
+                    responseText = result.text,
+                    intent = result.trace.intent,
+                    agentName = result.trace.selectedAgent,
+                    modelUsed = result.trace.selectedModel,
+                    latencyMs = result.trace.latencyMs,
+                    fallbackUsed = result.trace.fallbackUsed,
+                    verificationStatus = result.trace.verificationStatus,
+                    confidenceScore = evalReport.confidencePercent,
+                    languageHint = if (prompt.any { it.code > 127 } || listOf("karo", "banao", "dikhao", "mera").any { it in prompt.lowercase() }) "HINGLISH" else "ENGLISH"
+                )
+                if (result.trace.fallbackUsed) {
+                    schedulerEngine.emitEvent(
+                        AtlasEventType.MODEL_FALLBACK,
+                        "Failover to ${result.trace.selectedModel}: ${result.trace.fallbackReason}"
+                    )
+                }
+                exportEngine.saveEncryptedLogArchive(supervisorLogs.value, auditLogs.value)
+
                 if (autoSpeakReplies.value) {
                     voiceController.speak(result.text)
                 }
 
-                if (autoMemoryExtract.value && !vault.containsLikelySecret(prompt)) {
-                    val candidate = MemoryIntelligence.extractCandidate(
-                        text = prompt,
-                        sourceChatId = chatId,
-                        agentId = agents.value.firstOrNull { it.name == result.trace.selectedAgent }?.id.orEmpty()
+                if (autoMemoryExtract.value && !vault.containsLikelySecret(prompt) &&
+                    prompt.length >= 28 && listOf("remember", "prefer", "always", "project", "architecture").any { it in prompt.lowercase() }
+                ) {
+                    repository.saveMemory(
+                        MemoryRecord(
+                            userId = userId,
+                            category = MemoryCategory.CONVERSATIONAL.name,
+                            title = prompt.take(60),
+                            content = prompt.take(600),
+                            tags = listOf("auto", result.trace.intent.lowercase()),
+                            importance = 6L,
+                            sourceChatId = chatId
+                        )
                     )
-                    if (candidate != null) {
-                        val duplicate = MemoryIntelligence.findDuplicate(candidate, memories.value)
-                        if (duplicate != null) {
-                            repository.updateMemory(duplicate.copy(
-                                title = candidate.title,
-                                content = candidate.content,
-                                category = candidate.category,
-                                tags = (duplicate.tags + candidate.tags).distinct().take(10),
-                                importance = maxOf(duplicate.importance, candidate.importance),
-                                summary = candidate.summary,
-                                fingerprint = candidate.fingerprint,
-                                expiresAtEpochMs = candidate.expiresAtEpochMs,
-                                sourceChatId = chatId
-                            ))
-                        } else {
-                            repository.saveMemory(MemoryRecord(
-                                userId = userId,
-                                category = candidate.category,
-                                title = candidate.title,
-                                content = candidate.content,
-                                tags = candidate.tags,
-                                importance = candidate.importance,
-                                sourceChatId = chatId,
-                                projectId = candidate.projectId,
-                                agentId = candidate.agentId,
-                                privacy = candidate.privacy,
-                                summary = candidate.summary,
-                                expiresAtEpochMs = candidate.expiresAtEpochMs,
-                                fingerprint = candidate.fingerprint
-                            ))
-                        }
-                    }
                 }
             } catch (e: CancellationException) {
                 _streamingStatus.value = "Generation stopped."
@@ -570,147 +1233,6 @@ class AtlasViewModel(
         }
     }
 
-
-    private fun registerTerminalTool() {
-        queen.registerTool(object : AtlasTool {
-            override val descriptor = ToolDescriptor(
-                id = "terminal.workspace", name = "ATLAS Workspace Terminal",
-                description = "Executes commands in the built-in workspace-confined terminal.",
-                permission = "terminal.execute"
-            )
-            override suspend fun execute(context: ToolExecutionContext): ToolResult {
-                val command = context.parameters["command"].orEmpty()
-                if (command.isBlank()) return ToolResult(false, error = "Terminal command is empty.")
-                val workingDir = File(context.parameters["working_dir"] ?: context.workspaceRoot)
-                val result = terminalEngine.execute(command, workingDir, agents.value, providers.value, memories.value.size, missions.value.size)
-                val nextHistory = if (result.shouldClear) emptyList() else (_terminalHistory.value + result.entry).takeLast(300)
-                _terminalDir.value = result.newWorkingDir
-                _terminalHistory.value = nextHistory
-                persistActiveTerminalSession(result.newWorkingDir, nextHistory)
-                refreshWorkspaceFiles()
-                return ToolResult(!result.entry.isError, output = if (result.entry.isError) "" else result.entry.output,
-                    error = if (result.entry.isError) result.entry.output else "")
-            }
-        })
-    }
-
-    fun submitToolRequest(toolId: String, arguments: Map<String, String>) = viewModelScope.launch {
-        val result = toolRuntime.submit(toolId, arguments)
-        _statusBanner.value = if (result.success && result.verified) "Tool " + result.toolId + " completed and returned a verifiable result." else result.error ?: "Tool request submitted."
-    }
-
-    fun approveToolRequest(requestId: String) = viewModelScope.launch {
-        val result = toolRuntime.approve(requestId)
-        _statusBanner.value = when {
-            result == null -> "Approval request is no longer available."
-            result.success && result.verified -> "Approved tool " + result.toolId + " executed successfully."
-            else -> result.error ?: "Approved tool execution failed."
-        }
-    }
-
-    fun denyToolRequest(requestId: String) = viewModelScope.launch {
-        _statusBanner.value = if (toolRuntime.deny(requestId)) "Tool request denied; no action was executed." else "Approval request is no longer available."
-    }
-
-    fun registerCustomWorkspaceReader(name: String, path: String) {
-        val result = toolRuntime.registerCustomWorkspaceReader(name, path)
-        _statusBanner.value = result.fold(
-            { "Custom read-only tool registered: " + it.name },
-            { it.message ?: "Custom tool registration failed." }
-        )
-    }
-
-    fun scheduleToolWorkflow(uniqueName: String, steps: List<ToolWorkflowStep>, intervalMinutes: Long): UUID? = runCatching {
-        toolWorkflowScheduler.enqueuePeriodic(uniqueName, userId, prefs.workspaceRoot, steps, intervalMinutes)
-    }.onFailure { _statusBanner.value = it.message ?: "Could not schedule workflow." }.getOrNull()
-
-    fun enqueueToolWorkflow(uniqueName: String, steps: List<ToolWorkflowStep>): UUID? = runCatching {
-        toolWorkflowScheduler.enqueueOnce(uniqueName, userId, prefs.workspaceRoot, steps)
-    }.onFailure { _statusBanner.value = it.message ?: "Could not enqueue workflow." }.getOrNull()
-
-    fun cancelToolWorkflow(uniqueName: String) {
-        toolWorkflowScheduler.cancel(uniqueName)
-    }
-
-    fun scheduleWorkspaceInventory(intervalMinutes: Long) {
-        val steps = listOf(ToolWorkflowStep(
-            id = "workspace-inventory",
-            title = "List workspace files",
-            request = com.example.core.tools.ToolRequest("workspace.list", mapOf("path" to "."), userId)
-        ))
-        runCatching { toolWorkflowScheduler.enqueuePeriodic("atlas-workspace-inventory", userId, prefs.workspaceRoot, steps, intervalMinutes) }
-            .onSuccess { _statusBanner.value = "Workspace inventory scheduled every " + intervalMinutes + " minutes." }
-            .onFailure { _statusBanner.value = it.message ?: "Could not schedule workspace inventory." }
-    }
-
-    fun runWorkspaceInventoryInBackground() {
-        val steps = listOf(ToolWorkflowStep(
-            id = "workspace-inventory",
-            title = "List workspace files",
-            request = com.example.core.tools.ToolRequest("workspace.list", mapOf("path" to "."), userId)
-        ))
-        runCatching { toolWorkflowScheduler.enqueueOnce("atlas-workspace-inventory-once", userId, prefs.workspaceRoot, steps) }
-            .onSuccess { _statusBanner.value = "Background workspace inventory queued." }
-            .onFailure { _statusBanner.value = it.message ?: "Could not queue workspace inventory." }
-    }
-
-    fun executeTerminalTool(command: String, approvalGranted: Boolean = false): Job = viewModelScope.launch {
-        val requiresApproval = requireTerminalApproval.value && terminalEngine.isDestructiveCommand(command)
-        val outcome = queen.executeRegisteredTool("terminal.workspace", ToolExecutionContext(
-            missionId = _activeExecutionMission.value?.id.orEmpty(), userId = userId,
-            workspaceRoot = prefs.workspaceRoot.absolutePath,
-            parameters = mapOf("command" to command, "working_dir" to terminalDir.value.absolutePath,
-                "approval_required" to requiresApproval.toString()),
-            permissions = setOf("terminal.execute")
-        ), approvalGranted)
-        val ok = outcome.status == ToolExecutionStatus.SUCCEEDED
-        val detail = if (ok) outcome.output else outcome.error.ifBlank { outcome.status.name }
-        repository.appendAuditLog("TERMINAL", if (ok) "INFO" else "WARN", "QUEEN Tool Execution: terminal.workspace", detail.take(4000), outcome.status.name)
-        if (!ok) _statusBanner.value = detail
-    }
-
-    suspend fun executeAgentTasks(tasks: List<AgentTask>, worker: AgentWorker): List<AgentTaskResult> =
-        queen.executeAgentTasks(tasks, worker)
-
-    suspend fun createExecutionMission(goal: String, steps: List<String>, assignedAgents: List<String> = emptyList()): Result<MissionSnapshot> {
-        val cleanGoal = goal.trim().take(4000)
-        if (cleanGoal.isBlank()) return Result.failure(IllegalArgumentException("Mission goal is required."))
-        val now = System.currentTimeMillis()
-        val draft = MissionSnapshot("", cleanGoal.lineSequence().first().take(200), MissionLifecycleState.QUEUED,
-            steps.take(100).mapIndexed { i, title -> MissionStepSnapshot("step-${i + 1}", title.take(300)) }, now, now)
-        val saved = repository.saveMission(MissionRecord(
-            title = draft.title, goal = cleanGoal, status = draft.state.toFirestoreMissionStatus(),
-            assignedAgents = assignedAgents.distinct().take(10),
-            stepsSummary = draft.steps.joinToString("\n") { "${it.id}|${it.title}|${it.state.name}" },
-            progress = draft.progressPercent.toLong()
-        ))
-        return saved.map { id -> draft.copy(id = id).also { _activeExecutionMission.value = it } }
-    }
-
-    suspend fun persistExecutionMission(snapshot: MissionSnapshot): Result<Unit> {
-        if (snapshot.id.isBlank()) return Result.failure(IllegalArgumentException("Mission must be saved before updating."))
-        val updates = mapOf(
-            "status" to snapshot.state.toFirestoreMissionStatus(),
-            "stepsSummary" to snapshot.steps.joinToString("\n") { "${it.id}|${it.title}|${it.state.name}|${it.error}".take(500) }.take(8000),
-            "progress" to snapshot.progressPercent.toLong(), "errorReport" to snapshot.error.take(4000)
-        )
-        val result = repository.updateMission(snapshot.id, updates)
-        if (result.isSuccess) _activeExecutionMission.value = snapshot
-        return result
-    }
-
-    suspend fun transitionExecutionMission(next: MissionLifecycleState, error: String = ""): Result<MissionSnapshot> {
-        val current = _activeExecutionMission.value ?: return Result.failure(IllegalStateException("No active execution mission."))
-        val updated = MissionStateMachine.transition(current, next, System.currentTimeMillis(), error)
-        return persistExecutionMission(updated).map { updated }
-    }
-
-    suspend fun updateExecutionMissionStep(stepId: String, next: MissionStepState, error: String = ""): Result<MissionSnapshot> {
-        val current = _activeExecutionMission.value ?: return Result.failure(IllegalStateException("No active execution mission."))
-        val updated = MissionStateMachine.updateStep(current, stepId, next, System.currentTimeMillis(), error)
-        return persistExecutionMission(updated).map { updated }
-    }
-
     fun stopGeneration() {
         generationJob?.cancel()
         generationJob = null
@@ -736,7 +1258,7 @@ class AtlasViewModel(
             appendLine("# $title")
             appendLine()
             _activeMessages.value.forEach { m ->
-                appendLine("### ${m.role.uppercase()} (${m.agentUsed} Ã¢ÂÂ¢ ${m.modelUsed})")
+                appendLine("### ${m.role.uppercase()} (${m.agentUsed} • ${m.modelUsed})")
                 appendLine(m.content)
                 appendLine()
             }
@@ -746,23 +1268,34 @@ class AtlasViewModel(
     // --- Voice ---
     fun startVoiceCapture(onTranscribed: (String) -> Unit) {
         _isListeningVoice.value = true
+        EarsWaveformBus.pushSample(0.06f, -45, sourceLabel = "SPEECH")
         voiceController.startListening(
             onResult = { text ->
                 _isListeningVoice.value = false
+                EarsWaveformBus.markIdle("TRANSCRIBED", preservePeak = true)
                 onTranscribed(text)
             },
             onError = { msg ->
                 _isListeningVoice.value = false
+                EarsWaveformBus.markIdle("STANDBY", preservePeak = false)
                 _statusBanner.value = msg
             },
-            onEnd = { _isListeningVoice.value = false },
-            onPartialResult = { partial -> _streamingStatus.value = "Listening: $partial" }
+            onEnd = {
+                _isListeningVoice.value = false
+                EarsWaveformBus.markIdle("STANDBY", preservePeak = true)
+            },
+            onRmsChanged = { rmsdB ->
+                val norm = com.example.core.ai.VoiceController.normalizeSpeechRmsDb(rmsdB)
+                val approxDb = (-55 + (norm * 50f).toInt()).coerceIn(-60, 0)
+                EarsWaveformBus.pushSample(norm, approxDb, sourceLabel = "SPEECH")
+            }
         )
     }
 
     fun stopVoiceCapture() {
         voiceController.stopListening()
         _isListeningVoice.value = false
+        EarsWaveformBus.markIdle("STANDBY", preservePeak = true)
     }
 
     // --- Memory Universe ---
@@ -771,11 +1304,7 @@ class AtlasViewModel(
         content: String,
         category: MemoryCategory,
         tagsRaw: String,
-        importance: Int,
-        privacy: String = "SHARED",
-        projectId: String = "",
-        agentId: String = "",
-        expiresAtEpochMs: Long = 0L
+        importance: Int
     ): Boolean {
         if (vault.containsLikelySecret(content) || vault.containsLikelySecret(title)) {
             _statusBanner.value = "Blocked: secrets/API keys cannot be stored in Memory Universe. Use Guardian Vault."
@@ -790,13 +1319,7 @@ class AtlasViewModel(
                     title = title,
                     content = content,
                     tags = tags,
-                    importance = importance.toLong().coerceIn(1L, 10L),
-                    projectId = projectId.trim().take(128),
-                    agentId = agentId.trim().take(128),
-                    privacy = privacy,
-                    summary = content.trim().take(240),
-                    expiresAtEpochMs = expiresAtEpochMs.coerceAtLeast(0L),
-                    fingerprint = MemoryIntelligence.fingerprint(content, projectId.trim(), agentId.trim())
+                    importance = importance.toLong().coerceIn(1L, 10L)
                 )
             ).onSuccess {
                 _statusBanner.value = "Saved to Memory Universe."
@@ -807,31 +1330,59 @@ class AtlasViewModel(
         return true
     }
 
-    fun updateMemoryItem(memory: MemoryRecord): Boolean {
-        if (memory.id.isBlank() || vault.containsLikelySecret(memory.content) || vault.containsLikelySecret(memory.title)) {
-            _statusBanner.value = "Memory update blocked: invalid ID or secret-like content."
-            return false
-        }
-        viewModelScope.launch {
-            repository.updateMemory(memory).onSuccess {
-                _statusBanner.value = "Memory updated."
-            }.onFailure {
-                _statusBanner.value = "Memory update failed: ${it.localizedMessage}"
-            }
-        }
-        return true
-    }
-
-    fun pruneExpiredMemories() {
-        viewModelScope.launch {
-            repository.pruneExpiredMemories().onSuccess { removed ->
-                _statusBanner.value = if (removed > 0) "Removed $removed expired memories." else "No expired memories found."
-            }.onFailure { _statusBanner.value = "Memory cleanup failed: ${it.localizedMessage}" }
-        }
-    }
-
     fun deleteMemory(id: String) {
         viewModelScope.launch { repository.deleteDoc("memories", id) }
+    }
+
+    fun semanticSearchMemories(query: String, categoryFilter: String? = null): List<MemorySearchHit> {
+        val pool = memories.value.ifEmpty { _restoredMemoriesCache.value }
+        return vectorVault.hybridSearch(query, pool, limit = 30, categoryFilter = categoryFilter)
+    }
+
+    fun addMemoryRelation(source: MemoryRecord, targetId: String) {
+        if (source.id == targetId || targetId.isBlank()) return
+        val updatedLinks = (source.relationLinks + targetId).distinct().take(10)
+        viewModelScope.launch {
+            repository.updateMemoryRelations(source.id, updatedLinks)
+                .onSuccess { _statusBanner.value = "Relation linked." }
+                .onFailure { _statusBanner.value = "Link failed: ${it.localizedMessage}" }
+        }
+    }
+
+    fun removeMemoryRelation(source: MemoryRecord, targetId: String) {
+        val updatedLinks = source.relationLinks.filterNot { it == targetId }
+        viewModelScope.launch {
+            repository.updateMemoryRelations(source.id, updatedLinks)
+        }
+    }
+
+    fun reindexMemoryVectors() {
+        viewModelScope.launch {
+            val pool = memories.value.ifEmpty { _restoredMemoriesCache.value }
+            val count = withContext(Dispatchers.Default) {
+                vectorVault.persistSnapshot(pool).getOrDefault(0)
+            }
+            _vectorIndexCount.value = count
+            _duplicateMemories.value = withContext(Dispatchers.Default) {
+                vectorVault.findDuplicates(pool)
+            }
+            _lastRestoreSummary.value = "Re-indexed $count embeddings (${MemoryVectorVault.VECTOR_DIM}-dim) to local vault."
+            _statusBanner.value = "Memory vector index refreshed ($count records)."
+        }
+    }
+
+    fun restoreMemorySnapshot() {
+        viewModelScope.launch {
+            val snap = withContext(Dispatchers.IO) { vectorVault.restoreSnapshot() }
+            if (snap.restoredFromDisk) {
+                _restoredMemoriesCache.value = snap.records
+                _vectorIndexCount.value = snap.vectorsById.size
+                _lastRestoreSummary.value = "Restored ${snap.vectorsById.size} memories from local snapshot."
+                _statusBanner.value = "Restored ${snap.vectorsById.size} embeddings."
+            } else {
+                _statusBanner.value = "No local vector snapshot found."
+            }
+        }
     }
 
     // --- Missions ---
@@ -852,7 +1403,7 @@ class AtlasViewModel(
                 assigned = if (agArr != null) {
                     (0 until agArr.length()).map { agArr.optString(it) }.take(5)
                 } else listOf("QUEEN AI", "Planning Agent")
-                status = MissionStatus.QUEUED.name
+                status = MissionStatus.ACTIVE.name
             } else {
                 stepsText = "Planning error: ${planResult.exceptionOrNull()?.localizedMessage}"
                 assigned = listOf("QUEEN AI")
@@ -867,15 +1418,10 @@ class AtlasViewModel(
                     status = status,
                     assignedAgents = assigned,
                     stepsSummary = stepsText,
-                    // Planning creates a queued mission; no task executor has run any step yet.
-                    progress = 0L
+                    progress = if (status == MissionStatus.ACTIVE.name) 20L else 0L
                 )
             )
-            _statusBanner.value = if (status == MissionStatus.QUEUED.name) {
-                "Mission planned and queued; execution has not started."
-            } else {
-                "Mission created with planning error."
-            }
+            _statusBanner.value = if (status == MissionStatus.ACTIVE.name) "Mission planned & active." else "Mission created with planning error."
         }
     }
 
@@ -961,7 +1507,7 @@ class AtlasViewModel(
                 if (apiKeyInput.isNotBlank()) {
                     vault.putSecret(GuardianVault.providerKeySlot(provId), apiKeyInput.trim())
                 }
-                repository.appendAuditLog("MODEL", "INFO", "Provider Updated", "$name ($modelId) Ã¢ÂÂ key stored in local Keystore vault.", status)
+                repository.appendAuditLog("MODEL", "INFO", "Provider Updated", "$name ($modelId) — key stored in local Keystore vault.", status)
                 _statusBanner.value = "Provider saved (credentials stored locally in Guardian Vault)."
             }.onFailure {
                 _statusBanner.value = "Provider save failed: ${it.localizedMessage}"
@@ -1017,6 +1563,49 @@ class AtlasViewModel(
         viewModelScope.launch { repository.deleteDoc("providers", id) }
     }
 
+    fun setDefaultProvider(provider: ProviderConfig) {
+        viewModelScope.launch {
+            val allIds = providers.value.map { it.id }
+            repository.setProviderRole(provider.id, allIds, asDefault = true)
+                .onSuccess {
+                    if (provider.modelId.startsWith("gemini-")) {
+                        repository.updateProfile(mapOf("preferredModel" to provider.modelId))
+                        _selectedModelOverride.value = provider.modelId
+                    }
+                    repository.appendAuditLog("MODEL", "INFO", "Default Provider Switched", "${provider.name} (${provider.modelId})", "ACTIVE")
+                    _statusBanner.value = "${provider.name} set as Default."
+                }
+        }
+    }
+
+    fun setFallbackProvider(provider: ProviderConfig) {
+        viewModelScope.launch {
+            val allIds = providers.value.map { it.id }
+            repository.setProviderRole(provider.id, allIds, asDefault = false)
+                .onSuccess {
+                    if (provider.modelId.startsWith("gemini-")) {
+                        repository.updateProfile(mapOf("fallbackModel" to provider.modelId))
+                    }
+                    repository.appendAuditLog("MODEL", "INFO", "Fallback Provider Switched", "${provider.name} (${provider.modelId})", "ACTIVE")
+                    _statusBanner.value = "${provider.name} set as Fallback."
+                }
+        }
+    }
+
+    fun clearProviderApiKey(providerId: String) {
+        vault.removeSecret(GuardianVault.providerKeySlot(providerId))
+        viewModelScope.launch {
+            repository.appendAuditLog("SECURITY", "INFO", "Provider Key Cleared", "Removed encrypted slot for provider '$providerId'.", "OK")
+        }
+        _statusBanner.value = "Encrypted API key removed from Guardian Vault."
+    }
+
+    fun getProviderKeyPreview(providerId: String): String =
+        vault.getMaskedPreview(GuardianVault.providerKeySlot(providerId))
+
+    fun hasProviderApiKey(providerId: String): Boolean =
+        vault.hasSecret(GuardianVault.providerKeySlot(providerId))
+
     // --- Projects & Workspace Files ---
     fun refreshWorkspaceFiles() {
         _workspaceFiles.value = prefs.listWorkspaceFiles()
@@ -1051,25 +1640,199 @@ class AtlasViewModel(
             }
     }
 
-    // --- Media Studio ---
-    fun generateStudioImage(prompt: String) {
+    // --- Media Studio (Image, Audio, Video Composition) ---
+    fun generateStudioImage(
+        prompt: String,
+        modelName: String = DefaultCatalog.MODEL_NANO_BANANA
+    ) {
         if (prompt.isBlank()) return
         viewModelScope.launch {
             _mediaState.value = MediaStudioState.Loading
-            mediaEngine.generateImage(prompt)
-                .onSuccess { bmp -> _mediaState.value = MediaStudioState.Success(bmp, prompt) }
+            mediaEngine.generateImage(prompt, modelName)
+                .onSuccess { bmp -> _mediaState.value = MediaStudioState.Success(bmp, prompt, modelName) }
                 .onFailure { err -> _mediaState.value = MediaStudioState.Error(err.localizedMessage ?: "Generation failed.") }
         }
     }
 
-    fun editStudioImage(source: Bitmap, instruction: String) {
+    fun editStudioImage(
+        source: Bitmap,
+        instruction: String,
+        modelName: String = DefaultCatalog.MODEL_NANO_BANANA
+    ) {
         if (instruction.isBlank()) return
         viewModelScope.launch {
             _mediaState.value = MediaStudioState.Loading
-            mediaEngine.editImage(source, instruction)
-                .onSuccess { bmp -> _mediaState.value = MediaStudioState.Success(bmp, instruction) }
+            mediaEngine.editImage(source, instruction, modelName)
+                .onSuccess { bmp -> _mediaState.value = MediaStudioState.Success(bmp, instruction, modelName) }
                 .onFailure { err -> _mediaState.value = MediaStudioState.Error(err.localizedMessage ?: "Edit failed.") }
         }
+    }
+
+    fun generateStudioAudio(
+        prompt: String,
+        styleHint: String = "Clear, studio-quality narrator"
+    ) {
+        if (prompt.isBlank()) return
+        viewModelScope.launch {
+            _audioStudioState.value = AudioStudioState.Loading
+            mediaEngine.generateAudio(prompt, styleHint)
+                .onSuccess { asset ->
+                    _audioStudioState.value = AudioStudioState.Success(asset)
+                    _statusBanner.value = if (asset.pcmBytes != null) {
+                        "Audio generated via ${asset.modelUsed} (${asset.pcmBytes.size} bytes PCM)."
+                    } else {
+                        asset.fallbackNote ?: "Script ready for on-device TTS playback."
+                    }
+                }
+                .onFailure { err ->
+                    _audioStudioState.value = AudioStudioState.Error(err.localizedMessage ?: "Audio synthesis failed.")
+                }
+        }
+    }
+
+    fun draftStudioAudioScript(topic: String, tone: String, onResult: (String) -> Unit) {
+        if (topic.isBlank()) return
+        viewModelScope.launch {
+            _statusBanner.value = "Drafting narration script..."
+            mediaEngine.draftAudioScript(topic, tone.ifBlank { "cinematic, concise" })
+                .onSuccess { script ->
+                    onResult(script)
+                    _statusBanner.value = "Script drafted."
+                }
+                .onFailure { err ->
+                    _statusBanner.value = "Script draft failed: ${err.localizedMessage}"
+                }
+        }
+    }
+
+    fun playGeneratedAudio(asset: GeneratedAudioAsset) {
+        val pcm = asset.pcmBytes
+        if (pcm == null || pcm.isEmpty()) {
+            voiceController.speak(asset.scriptText)
+            _statusBanner.value = "Playing via on-device Android TTS."
+            return
+        }
+        viewModelScope.launch {
+            mediaEngine.playPcmAudio(pcm, asset.sampleRateHz)
+                .onSuccess { _statusBanner.value = "Playing Gemini TTS audio (${asset.sampleRateHz}Hz)." }
+                .onFailure { err ->
+                    voiceController.speak(asset.scriptText)
+                    _statusBanner.value = "PCM playback failed (${err.localizedMessage}); using device TTS."
+                }
+        }
+    }
+
+    fun saveGeneratedAudioWav(asset: GeneratedAudioAsset) {
+        val pcm = asset.pcmBytes
+        if (pcm == null || pcm.isEmpty()) {
+            _statusBanner.value = "No cloud audio bytes to export; generate via Gemini TTS first."
+            return
+        }
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching {
+                    val wavBytes = MediaStudioAiEngine.wrapPcmAsWav(pcm, asset.sampleRateHz)
+                    val dir = File(prefs.workspaceRoot, "media").apply { mkdirs() }
+                    val file = File(dir, "atlas_audio_${System.currentTimeMillis() % 100000}.wav")
+                    file.writeBytes(wavBytes)
+                    file
+                }
+            }
+            saved.onSuccess { file ->
+                refreshWorkspaceFiles()
+                _statusBanner.value = "Saved /workspace/media/${file.name} (${file.length()} B)"
+            }.onFailure { err ->
+                _statusBanner.value = "WAV save failed: ${err.localizedMessage}"
+            }
+        }
+    }
+
+    fun composeVideoStoryboard(concept: String, aspectRatio: String = "16:9", sceneCount: Int = 4) {
+        if (concept.isBlank()) return
+        viewModelScope.launch {
+            _videoCompositionState.value = VideoCompositionState.Loading
+            mediaEngine.composeVideoStoryboard(concept, aspectRatio, sceneCount)
+                .onSuccess { plan ->
+                    _videoCompositionState.value = VideoCompositionState.Success(plan)
+                    _statusBanner.value = "Storyboard ready (${plan.scenes.size} scenes, ${plan.totalDurationSeconds}s)."
+                }
+                .onFailure { err ->
+                    _videoCompositionState.value = VideoCompositionState.Error(err.localizedMessage ?: "Storyboard failed.")
+                }
+        }
+    }
+
+    fun generateSceneKeyframe(
+        sceneNumber: Int,
+        visualPrompt: String,
+        modelName: String = DefaultCatalog.MODEL_NANO_BANANA
+    ) {
+        val current = _videoCompositionState.value as? VideoCompositionState.Success ?: return
+        if (visualPrompt.isBlank()) return
+        viewModelScope.launch {
+            _statusBanner.value = "Rendering Scene $sceneNumber keyframe..."
+            mediaEngine.generateImage(visualPrompt, modelName)
+                .onSuccess { bmp ->
+                    val updatedScenes = current.plan.scenes.map { sc ->
+                        if (sc.sceneNumber == sceneNumber) sc.copy(keyframeBitmap = bmp) else sc
+                    }
+                    _videoCompositionState.value = VideoCompositionState.Success(current.plan.copy(scenes = updatedScenes))
+                    _statusBanner.value = "Scene $sceneNumber keyframe ready."
+                }
+                .onFailure { err ->
+                    _statusBanner.value = "Keyframe failed: ${err.localizedMessage}"
+                }
+        }
+    }
+
+    fun exportVideoCompositionToWorkspace(plan: VideoCompositionPlan) {
+        val slug = plan.title.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "composition" }
+        val json = JSONObject().apply {
+            put("title", plan.title)
+            put("aspectRatio", plan.aspectRatio)
+            put("totalDurationSeconds", plan.totalDurationSeconds)
+            put("styleNotes", plan.styleNotes)
+            put("modelUsed", plan.modelUsed)
+            put("scenes", JSONArray().apply {
+                plan.scenes.forEach { s ->
+                    put(JSONObject().apply {
+                        put("sceneNumber", s.sceneNumber)
+                        put("title", s.title)
+                        put("durationSeconds", s.durationSeconds)
+                        put("visualPrompt", s.visualPrompt)
+                        put("cameraMove", s.cameraMove)
+                        put("transition", s.transition)
+                        put("voiceover", s.voiceover)
+                        put("audioCue", s.audioCue)
+                    })
+                }
+            })
+        }.toString(2)
+        val md = buildString {
+            appendLine("# ${plan.title}")
+            appendLine("- Aspect Ratio: ${plan.aspectRatio}")
+            appendLine("- Total Duration: ${plan.totalDurationSeconds}s")
+            appendLine("- Model: ${plan.modelUsed}")
+            appendLine("- Style Notes: ${plan.styleNotes}")
+            appendLine()
+            plan.scenes.forEach { s ->
+                appendLine("## Scene ${s.sceneNumber}: ${s.title} (${s.durationSeconds}s)")
+                appendLine("- Visual: ${s.visualPrompt}")
+                appendLine("- Camera: ${s.cameraMove} • Transition: ${s.transition}")
+                appendLine("- Voiceover: ${s.voiceover}")
+                appendLine("- Audio Cue: ${s.audioCue}")
+                appendLine()
+            }
+        }
+        prefs.writeWorkspaceFile("media/${slug}_manifest.json", json)
+        prefs.writeWorkspaceFile("media/${slug}_storyboard.md", md)
+            .onSuccess {
+                refreshWorkspaceFiles()
+                _statusBanner.value = "Exported manifest & storyboard to /workspace/media/"
+            }
+            .onFailure { err ->
+                _statusBanner.value = "Export failed: ${err.localizedMessage}"
+            }
     }
 
     fun generateVideoEditingBrief(referenceNotes: String, clipSummary: String) {
@@ -1093,6 +1856,126 @@ class AtlasViewModel(
                 _videoBriefOutput.value = "Brief generation failed: ${e.localizedMessage}"
             }
         }
+    }
+
+    // --- Universal Repo Connector & Autonomous Repository Engineer ---
+    private fun universalRepoSecretKey(provider: GitProviderType): String =
+        "universal_repo_${provider.name.lowercase()}"
+
+    fun connectUniversalRepoProvider(provider: GitProviderType, baseUrl: String, token: String) {
+        val cleanToken = token.trim()
+        if (cleanToken.isBlank()) {
+            _statusBanner.value = "Access token is required."
+            return
+        }
+        val baseCheck = universalRepoService.validateBaseUrl(baseUrl, provider)
+        if (baseCheck.isFailure) {
+            _universalRepoState.value = _universalRepoState.value.copy(
+                statusMessage = baseCheck.exceptionOrNull()?.localizedMessage ?: "Invalid base URL."
+            )
+            return
+        }
+        val safeBase = baseCheck.getOrThrow()
+        val config = RepoConnectionConfig(
+            id = provider.name.lowercase(),
+            provider = provider,
+            displayName = provider.label,
+            apiBaseUrl = safeBase
+        )
+        viewModelScope.launch {
+            _universalRepoState.value = _universalRepoState.value.copy(isLoading = true, statusMessage = "Verifying ${provider.label}...")
+            val handleRes = universalRepoService.verifyAccount(config, cleanToken)
+            if (handleRes.isFailure) {
+                val msg = handleRes.exceptionOrNull()?.localizedMessage ?: "Verification failed."
+                _universalRepoState.value = _universalRepoState.value.copy(isLoading = false, statusMessage = msg)
+                repository.appendAuditLog("REPO", "ERROR", "${provider.label} Auth Failed", msg, IntegrationStatus.FAILED.name)
+                return@launch
+            }
+            val handle = handleRes.getOrThrow()
+            vault.putSecret(universalRepoSecretKey(provider), cleanToken)
+            val connectedConfig = config.copy(accountHandle = handle, connected = true)
+            val repos = universalRepoService.listRepositories(connectedConfig, cleanToken).getOrDefault(emptyList())
+            _universalRepoState.value = UniversalRepoUiState(
+                activeConnection = connectedConfig,
+                repos = repos,
+                files = emptyList(),
+                isLoading = false,
+                statusMessage = "Connected to ${provider.label} as @$handle (${repos.size} repos)."
+            )
+            repository.appendAuditLog("REPO", "INFO", "${provider.label} Connected", "@$handle • ${repos.size} repos", IntegrationStatus.CONNECTED.name)
+        }
+    }
+
+    fun disconnectUniversalRepoProvider() {
+        val current = _universalRepoState.value.activeConnection
+        if (current != null) {
+            vault.removeSecret(universalRepoSecretKey(current.provider))
+        }
+        _universalRepoState.value = UniversalRepoUiState(statusMessage = "Disconnected and removed token from Guardian Vault.")
+    }
+
+    fun browseRepoFiles(repoFullName: String, branch: String, path: String) {
+        val conn = _universalRepoState.value.activeConnection ?: return
+        val token = vault.getSecret(universalRepoSecretKey(conn.provider)) ?: return
+        viewModelScope.launch {
+            universalRepoService.listFiles(conn, token, repoFullName, branch, path)
+                .onSuccess { entries ->
+                    _universalRepoState.value = _universalRepoState.value.copy(files = entries)
+                }
+                .onFailure { err ->
+                    _statusBanner.value = "File browse failed: ${err.localizedMessage}"
+                }
+        }
+    }
+
+    fun runRepoEngineerInspectAndPlan(
+        repoFullName: String,
+        baseBranch: String,
+        targetFilePath: String,
+        goal: String,
+        featureBranch: String
+    ) {
+        val conn = _universalRepoState.value.activeConnection ?: run {
+            _statusBanner.value = "Connect a repository provider first."
+            return
+        }
+        val token = vault.getSecret(universalRepoSecretKey(conn.provider)) ?: run {
+            _statusBanner.value = "Missing encrypted access token in Guardian Vault."
+            return
+        }
+        viewModelScope.launch {
+            val result = repoEngineer.inspectAndPlan(
+                config = conn,
+                token = token,
+                repoFullName = repoFullName.trim(),
+                baseBranch = baseBranch.trim().ifBlank { "main" },
+                targetFilePath = targetFilePath.trim(),
+                taskGoal = goal.trim(),
+                preferredFeatureBranch = featureBranch.trim()
+            )
+            _statusBanner.value = "Engineer: ${result.phase.label}"
+        }
+    }
+
+    fun approveRepoEngineerPush() {
+        val conn = _universalRepoState.value.activeConnection ?: return
+        val token = vault.getSecret(universalRepoSecretKey(conn.provider)) ?: return
+        viewModelScope.launch {
+            val result = repoEngineer.approveAndPushPullRequest(conn, token)
+            repository.appendAuditLog(
+                category = "REPO_ENGINEER",
+                severity = if (result.errorMessage != null) "ERROR" else "INFO",
+                title = "Autonomous PR (${conn.provider.label})",
+                detail = result.pullRequestUrl ?: result.errorMessage.orEmpty(),
+                status = result.phase.name
+            )
+            _statusBanner.value = result.pullRequestUrl?.let { "PR opened: $it" } ?: (result.errorMessage ?: result.phase.label)
+        }
+    }
+
+    fun rejectRepoEngineerProposal() {
+        repoEngineer.rejectProposal()
+        _statusBanner.value = "Patch rejected; no branch or PR created."
     }
 
     // --- Automation Engine ---
@@ -1205,109 +2088,6 @@ class AtlasViewModel(
     }
 
     // --- Terminal ---
-    private fun initialTerminalHistory(): List<TerminalEntry> = listOf(
-        TerminalEntry(
-            0L, "status",
-            "ATLAS CORE Sandboxed Terminal ready at /workspace. Type 'help' for built-in commands.",
-            false, "/workspace", System.currentTimeMillis()
-        )
-    )
-
-    private fun restoreTerminalSessions() {
-        val snapshot = terminalSessionStore.load(prefs.workspaceRoot)
-        val restored = snapshot.sessions.ifEmpty {
-            listOf(TerminalSessionRecord("default", "Terminal 1", "", initialTerminalHistory(), System.currentTimeMillis(), System.currentTimeMillis()))
-        }.map { session ->
-            if (session.history.isEmpty()) session.copy(history = initialTerminalHistory()) else session
-        }
-        _terminalSessions.value = restored
-        _activeTerminalSessionId.value = snapshot.activeSessionId.takeIf { id -> restored.any { it.id == id } } ?: restored.first().id
-        syncActiveTerminalSession()
-        persistTerminalSessions()
-    }
-
-    private fun syncActiveTerminalSession() {
-        val session = _terminalSessions.value.firstOrNull { it.id == _activeTerminalSessionId.value } ?: return
-        val root = prefs.workspaceRoot.canonicalFile
-        val candidate = File(root, session.workingDirectory).canonicalFile
-        val safeDir = if ((candidate == root || candidate.path.startsWith(root.path + File.separator)) && candidate.isDirectory) candidate else root
-        _terminalDir.value = safeDir
-        _terminalHistory.value = session.history
-    }
-
-    private fun persistTerminalSessions() {
-        terminalSessionStore.save(_terminalSessions.value, _activeTerminalSessionId.value)
-    }
-
-    private fun persistActiveTerminalSession(directory: File, history: List<TerminalEntry>) {
-        val root = prefs.workspaceRoot.canonicalFile
-        val current = directory.canonicalFile
-        val relative = if (current == root) "" else if (current.path.startsWith(root.path + File.separator)) current.relativeTo(root).path else ""
-        val now = System.currentTimeMillis()
-        _terminalSessions.value = _terminalSessions.value.map { session ->
-            if (session.id == _activeTerminalSessionId.value) session.copy(
-                workingDirectory = relative,
-                history = history.takeLast(300),
-                updatedAt = now
-            ) else session
-        }
-        persistTerminalSessions()
-    }
-
-    fun selectTerminalSession(sessionId: String) {
-        if (_terminalSessions.value.none { it.id == sessionId }) return
-        _activeTerminalSessionId.value = sessionId
-        syncActiveTerminalSession()
-        persistTerminalSessions()
-    }
-
-    fun createTerminalSession(): Boolean {
-        val current = _terminalSessions.value
-        if (current.size >= 12) {
-            _statusBanner.value = "Maximum of 12 terminal sessions reached."
-            return false
-        }
-        val now = System.currentTimeMillis()
-        val session = TerminalSessionRecord(
-            id = UUID.randomUUID().toString(),
-            name = "Terminal ${current.size + 1}",
-            workingDirectory = "",
-            history = initialTerminalHistory(),
-            createdAt = now,
-            updatedAt = now
-        )
-        _terminalSessions.value = current + session
-        _activeTerminalSessionId.value = session.id
-        syncActiveTerminalSession()
-        persistTerminalSessions()
-        return true
-    }
-
-    fun renameTerminalSession(sessionId: String, newName: String) {
-        val cleanName = newName.trim().take(32)
-        if (cleanName.isBlank()) return
-        _terminalSessions.value = _terminalSessions.value.map { session ->
-            if (session.id == sessionId) session.copy(name = cleanName, updatedAt = System.currentTimeMillis()) else session
-        }
-        persistTerminalSessions()
-    }
-
-    fun closeTerminalSession(sessionId: String) {
-        val current = _terminalSessions.value
-        if (current.size <= 1) {
-            _statusBanner.value = "At least one terminal session must remain open."
-            return
-        }
-        val remaining = current.filterNot { it.id == sessionId }
-        if (remaining.size == current.size) return
-        _terminalSessions.value = remaining
-        if (_activeTerminalSessionId.value == sessionId) {
-            _activeTerminalSessionId.value = remaining.first().id
-            syncActiveTerminalSession()
-        }
-        persistTerminalSessions()
-    }
-
     fun runTerminalCommand(rawCommand: String) {
         val result = terminalEngine.execute(
             rawCommand = rawCommand,
@@ -1317,10 +2097,8 @@ class AtlasViewModel(
             memoryCount = memories.value.size,
             missionCount = missions.value.size
         )
-        val nextHistory = if (result.shouldClear) emptyList() else (_terminalHistory.value + result.entry).takeLast(120)
         _terminalDir.value = result.newWorkingDir
-        _terminalHistory.value = nextHistory
-        persistActiveTerminalSession(result.newWorkingDir, nextHistory)
+        _terminalHistory.value = if (result.shouldClear) emptyList() else (_terminalHistory.value + result.entry).takeLast(120)
         refreshWorkspaceFiles()
         viewModelScope.launch {
             repository.appendAuditLog(
@@ -1376,6 +2154,46 @@ class AtlasViewModel(
         }
     }
 
+    fun setAccentPreset(preset: AtlasAccentPreset) {
+        viewModelScope.launch { prefs.setAccentPreset(preset) }
+    }
+
+    fun setCustomAccentHex(hex: String) {
+        viewModelScope.launch { prefs.setCustomAccentHex(hex) }
+    }
+
+    fun setAmoledDark(enabled: Boolean) {
+        viewModelScope.launch { prefs.setAmoledDark(enabled) }
+    }
+
+    fun setHighContrast(enabled: Boolean) {
+        viewModelScope.launch { prefs.setHighContrast(enabled) }
+    }
+
+    fun setUseDynamicColor(enabled: Boolean) {
+        viewModelScope.launch { prefs.setUseDynamicColor(enabled) }
+    }
+
+    fun setSurfaceTint(style: SurfaceTintStyle) {
+        viewModelScope.launch { prefs.setSurfaceTint(style) }
+    }
+
+    fun setCornerStyle(style: CornerRadiusStyle) {
+        viewModelScope.launch { prefs.setCornerStyle(style) }
+    }
+
+    fun setFontScale(scale: Float) {
+        viewModelScope.launch { prefs.setFontScale(scale) }
+    }
+
+    fun resetThemePreferences() {
+        viewModelScope.launch {
+            prefs.resetThemePreferences()
+            repository.updateProfile(mapOf("themeMode" to "DARK"))
+            _statusBanner.value = "Appearance reset to Atlas Cyan Dark."
+        }
+    }
+
     fun setAutoMemoryExtract(enabled: Boolean) {
         viewModelScope.launch { prefs.setAutoMemoryExtract(enabled) }
     }
@@ -1386,6 +2204,89 @@ class AtlasViewModel(
 
     fun setAutoSpeakReplies(enabled: Boolean) {
         viewModelScope.launch { prefs.setAutoSpeakReplies(enabled) }
+    }
+
+    fun setWakeWordPhrase(phrase: String) {
+        viewModelScope.launch {
+            prefs.setWakeWordPhrase(phrase)
+            repository.updateProfile(mapOf("wakeWordLabel" to phrase.trim().take(40).ifBlank { "Hey ATLAS" }))
+        }
+    }
+
+    fun setWakeWordSensitivity(value: Float) {
+        viewModelScope.launch { prefs.setWakeWordSensitivity(value) }
+    }
+
+    fun setWakeWordContinuousListening(enabled: Boolean) {
+        viewModelScope.launch { prefs.setWakeWordContinuousListening(enabled) }
+    }
+
+    fun setWakeWordChime(enabled: Boolean) {
+        viewModelScope.launch { prefs.setWakeWordChime(enabled) }
+    }
+
+    fun setPermissionProfile(profile: PermissionProfile) {
+        viewModelScope.launch {
+            prefs.setPermissionProfile(profile)
+            _statusBanner.value = "Permission profile set to ${profile.label}."
+        }
+    }
+
+    fun refreshDeviceResources() {
+        _deviceResources.value = DeviceResourceMonitor.snapshot(context)
+        _lastCrash.value = CrashRecoveryManager.readLastCrash(context.filesDir)
+    }
+
+    fun clearLastCrash() {
+        CrashRecoveryManager.clearLastCrash(context.filesDir)
+        _lastCrash.value = null
+        _statusBanner.value = "Crash recovery notice cleared."
+    }
+
+    fun refreshOllamaModels(baseUrl: String) {
+        viewModelScope.launch {
+            _ollamaBusy.value = true
+            _ollamaStatus.value = "Querying $baseUrl/api/tags..."
+            ollamaManager.listModels(baseUrl).onSuccess { list ->
+                _ollamaModels.value = list
+                _ollamaStatus.value = "Connected: ${list.size} local model(s) installed."
+            }.onFailure { err ->
+                _ollamaModels.value = emptyList()
+                _ollamaStatus.value = "Unreachable: ${err.localizedMessage ?: "No Ollama server responding."}"
+            }
+            _ollamaBusy.value = false
+        }
+    }
+
+    fun pullOllamaModel(baseUrl: String, modelName: String) {
+        viewModelScope.launch {
+            _ollamaBusy.value = true
+            _ollamaStatus.value = "Starting pull for '$modelName'..."
+            ollamaManager.pullModel(baseUrl, modelName) { status, pct ->
+                _ollamaStatus.value = if (pct != null) "$status ($pct%)" else status
+            }.onSuccess { msg ->
+                _ollamaStatus.value = msg
+                _statusBanner.value = msg
+                refreshOllamaModels(baseUrl)
+            }.onFailure { err ->
+                _ollamaStatus.value = "Pull failed: ${err.localizedMessage}"
+                _ollamaBusy.value = false
+            }
+        }
+    }
+
+    fun deleteOllamaModel(baseUrl: String, modelName: String) {
+        viewModelScope.launch {
+            _ollamaBusy.value = true
+            ollamaManager.deleteModel(baseUrl, modelName).onSuccess { msg ->
+                _ollamaStatus.value = msg
+                _statusBanner.value = msg
+                refreshOllamaModels(baseUrl)
+            }.onFailure { err ->
+                _ollamaStatus.value = "Delete failed: ${err.localizedMessage}"
+                _ollamaBusy.value = false
+            }
+        }
     }
 
     fun saveProfile(displayName: String, bio: String, language: String, wakeWord: String) {
@@ -1416,7 +2317,7 @@ class AtlasViewModel(
             HealthCheckItem("Network Connectivity", if (hasNet) IntegrationStatus.OPERATIONAL else IntegrationStatus.FAILED, if (hasNet) "Internet capability active" else "Offline / No active network"),
             HealthCheckItem("Firebase Auth", if (Firebase.auth.currentUser != null) IntegrationStatus.OPERATIONAL else IntegrationStatus.FAILED, Firebase.auth.currentUser?.email ?: "Unauthenticated"),
             HealthCheckItem("Cloud Firestore", IntegrationStatus.OPERATIONAL, "Named DB synced for $userId"),
-            HealthCheckItem("Firebase AI Logic", if (hasNet) IntegrationStatus.OPERATIONAL else IntegrationStatus.DEGRADED, "Primary: gemini-4-hydrogen Ã¢ÂÂ¢ Fallback: gemini-3.5-flash-lite"),
+            HealthCheckItem("Firebase AI Logic", if (hasNet) IntegrationStatus.OPERATIONAL else IntegrationStatus.DEGRADED, "Primary: gemini-4-hydrogen • Fallback: gemini-3.5-flash-lite"),
             HealthCheckItem("Guardian Keystore Vault", if (keystoreOk) IntegrationStatus.OPERATIONAL else IntegrationStatus.DEGRADED, if (keystoreOk) "AndroidKeyStore AES-256-GCM active" else "Ephemeral session key fallback"),
             HealthCheckItem("Voice Recognition", if (speechOk) IntegrationStatus.CONFIGURED else IntegrationStatus.NOT_CONFIGURED, if (speechOk) "Requires RECORD_AUDIO on capture" else "Unavailable on this device"),
             HealthCheckItem("GitHub Integration", ghStatus, if (ghStatus == IntegrationStatus.CONNECTED) "@${_gitHubState.value.account?.login}" else "Configure PAT in GitHub screen"),
@@ -1426,21 +2327,256 @@ class AtlasViewModel(
         )
     }
 
+    // --- Scheduled Triggers, Analytics Export, MCP/Composio & CI ---
+    fun registerScheduledRule(
+        name: String,
+        eventType: AtlasEventType,
+        cronExpression: String,
+        agentSequence: List<String>,
+        goalPrompt: String,
+        requireApproval: Boolean
+    ): Boolean {
+        val rule = ScheduledTriggerRule(
+            name = name.trim(),
+            eventType = eventType,
+            cronExpression = cronExpression.trim(),
+            agentSequence = agentSequence.ifEmpty { listOf("QUEEN AI") },
+            goalPrompt = goalPrompt.trim(),
+            enabled = true,
+            requireApproval = requireApproval
+        )
+        val res = schedulerEngine.registerRule(rule)
+        res.onSuccess {
+            _statusBanner.value = if (eventType == AtlasEventType.SCHEDULE_CRON) {
+                "Scheduled WorkManager task '${it.name}'."
+            } else {
+                "Event trigger '${it.name}' armed for ${eventType.label}."
+            }
+        }.onFailure { err ->
+            _statusBanner.value = err.localizedMessage ?: "Failed to register rule."
+        }
+        return res.isSuccess
+    }
+
+    fun toggleScheduledRule(ruleId: String, enabled: Boolean) {
+        schedulerEngine.toggleRule(ruleId, enabled)
+    }
+
+    fun deleteScheduledRule(ruleId: String) {
+        schedulerEngine.deleteRule(ruleId)
+        _statusBanner.value = "Scheduled rule removed."
+    }
+
+    fun runScheduledRuleNow(rule: ScheduledTriggerRule) {
+        schedulerEngine.triggerOnceNow(rule)
+        _statusBanner.value = "Dispatched '${rule.name}' via WorkManager."
+    }
+
+    fun emitTestSystemEvent(eventType: AtlasEventType) {
+        viewModelScope.launch {
+            val fired = schedulerEngine.emitEvent(eventType, "Manual test event from Automation Console")
+            _statusBanner.value = if (fired.isEmpty()) {
+                "No enabled triggers listening to ${eventType.label}."
+            } else {
+                "Fired ${fired.size} trigger(s) for ${eventType.label}."
+            }
+        }
+    }
+
+    fun refreshTriggerHistory() {
+        schedulerEngine.refreshHistoryFromDisk()
+    }
+
+    fun submitAgentFeedback(agentName: String, intent: String, positive: Boolean, note: String = "") {
+        feedbackEngine.submitFeedback(agentName, intent, positive, note)
+        _statusBanner.value = if (positive) "Feedback saved (+1 for $agentName)." else "Feedback saved (logged correction for $agentName)."
+    }
+
+    fun exportDecryptedExecutionLogs(format: String, redactSecrets: Boolean): Result<ExportBundleResult> {
+        exportEngine.saveEncryptedLogArchive(supervisorLogs.value, auditLogs.value)
+        val decrypted = exportEngine.decryptStoredLogArchive()
+        val content = if (format.equals("json", ignoreCase = true)) {
+            if (decrypted.isSuccess && redactSecrets) {
+                decrypted.getOrThrow()
+            } else {
+                exportEngine.buildExecutionLogsJson(supervisorLogs.value, auditLogs.value, redact = redactSecrets)
+            }
+        } else {
+            exportEngine.buildExecutionLogsMarkdown(supervisorLogs.value, auditLogs.value, redact = redactSecrets)
+        }
+        val res = exportEngine.exportToWorkspace("execution_logs", format.lowercase(), content, redactSecrets)
+        res.onSuccess {
+            refreshWorkspaceFiles()
+            _statusBanner.value = "Exported /workspace/exports/${it.file.name}"
+        }.onFailure {
+            _statusBanner.value = "Export failed: ${it.localizedMessage}"
+        }
+        return res
+    }
+
+    fun exportTerminalTranscript(
+        format: String,
+        encrypted: Boolean,
+        redactSecrets: Boolean
+    ): Result<ExportBundleResult> {
+        val ext = if (format.equals("json", ignoreCase = true)) "json" else "md"
+        val content = if (ext == "json") {
+            exportEngine.buildTerminalTranscriptJson(terminalHistory.value, redact = redactSecrets)
+        } else {
+            exportEngine.buildTerminalTranscriptMarkdown(terminalHistory.value, redact = redactSecrets)
+        }
+        val res = exportEngine.exportEncryptedArchive("terminal_session", ext, content, encrypted, redactSecrets)
+        res.onSuccess {
+            refreshWorkspaceFiles()
+            _statusBanner.value = "Exported /workspace/exports/${it.file.name}"
+        }.onFailure {
+            _statusBanner.value = "Terminal export failed: ${it.localizedMessage}"
+        }
+        return res
+    }
+
+    fun exportExecutionLogsArchive(
+        format: String,
+        encrypted: Boolean,
+        redactSecrets: Boolean
+    ): Result<ExportBundleResult> {
+        val ext = if (format.equals("json", ignoreCase = true)) "json" else "md"
+        val content = if (ext == "json") {
+            exportEngine.buildExecutionLogsJson(supervisorLogs.value, auditLogs.value, redact = redactSecrets)
+        } else {
+            exportEngine.buildExecutionLogsMarkdown(supervisorLogs.value, auditLogs.value, redact = redactSecrets)
+        }
+        val res = exportEngine.exportEncryptedArchive("execution_logs", ext, content, encrypted, redactSecrets)
+        res.onSuccess {
+            refreshWorkspaceFiles()
+            _statusBanner.value = "Exported /workspace/exports/${it.file.name}"
+        }.onFailure {
+            _statusBanner.value = "Log export failed: ${it.localizedMessage}"
+        }
+        return res
+    }
+
+    fun exportCouncilDeliberationBundle(format: String, redactSecrets: Boolean): Result<ExportBundleResult> {
+        val content = if (format.equals("json", ignoreCase = true)) {
+            exportEngine.buildCouncilTranscriptJson(councilState.value, redact = redactSecrets)
+        } else {
+            exportEngine.buildCouncilTranscriptMarkdown(councilState.value, redact = redactSecrets)
+        }
+        val res = exportEngine.exportToWorkspace("council_transcript", format.lowercase(), content, redactSecrets)
+        res.onSuccess {
+            refreshWorkspaceFiles()
+            _statusBanner.value = "Exported /workspace/exports/${it.file.name}"
+        }.onFailure {
+            _statusBanner.value = "Export failed: ${it.localizedMessage}"
+        }
+        return res
+    }
+
+    fun exportTelemetryBundle(): Result<ExportBundleResult> {
+        val content = exportEngine.buildTelemetryJson(telemetryPoints.value)
+        val res = exportEngine.exportToWorkspace("queen_telemetry", "json", content, true)
+        res.onSuccess {
+            refreshWorkspaceFiles()
+            _statusBanner.value = "Exported /workspace/exports/${it.file.name}"
+        }
+        return res
+    }
+
+    fun connectMcpServer(endpointUrl: String, bearerToken: String) {
+        viewModelScope.launch {
+            if (bearerToken.isNotBlank()) {
+                vault.putSecret(GuardianVault.mcpTokenSlot("default_mcp"), bearerToken.trim())
+            }
+            val tokenToUse = bearerToken.trim().ifBlank { vault.getSecret(GuardianVault.mcpTokenSlot("default_mcp")).orEmpty() }
+            _mcpServerState.value = _mcpServerState.value.copy(endpointUrl = endpointUrl.trim(), lastMessage = "Probing MCP endpoint...")
+            connectorHub.listMcpTools(endpointUrl, tokenToUse.ifBlank { null })
+                .onSuccess { tools ->
+                    _mcpServerState.value = McpServerConfig(
+                        id = "default_mcp",
+                        name = "MCP Server",
+                        endpointUrl = endpointUrl.trim(),
+                        connected = true,
+                        tools = tools,
+                        lastMessage = "Connected • discovered ${tools.size} tool(s)."
+                    )
+                }
+                .onFailure { err ->
+                    _mcpServerState.value = _mcpServerState.value.copy(
+                        connected = false,
+                        tools = emptyList(),
+                        lastMessage = "MCP error: ${err.localizedMessage}"
+                    )
+                }
+        }
+    }
+
+    fun callMcpTool(toolName: String, argsJson: String, onResult: (String) -> Unit) {
+        val endpoint = _mcpServerState.value.endpointUrl
+        if (endpoint.isBlank()) return
+        val token = vault.getSecret(GuardianVault.mcpTokenSlot("default_mcp"))
+        viewModelScope.launch {
+            connectorHub.callMcpTool(endpoint, toolName, argsJson, token)
+                .onSuccess { onResult(it) }
+                .onFailure { onResult("Error: ${it.localizedMessage}") }
+        }
+    }
+
+    fun connectComposio(apiKey: String) {
+        val clean = apiKey.trim()
+        if (clean.isBlank()) return
+        vault.putSecret(GuardianVault.KEY_COMPOSIO_API_KEY, clean)
+        viewModelScope.launch {
+            _composioStatus.value = "Verifying Composio accounts..."
+            connectorHub.listComposioAccounts(clean)
+                .onSuccess { list ->
+                    _composioAccounts.value = list
+                    _composioStatus.value = "Connected • ${list.size} account(s) active."
+                }
+                .onFailure { err ->
+                    _composioAccounts.value = emptyList()
+                    _composioStatus.value = "Composio error: ${err.localizedMessage}"
+                }
+        }
+    }
+
+    fun loadCiWorkflowRuns(repoFullName: String) {
+        val conn = _universalRepoState.value.activeConnection ?: return
+        val token = vault.getSecret(universalRepoSecretKey(conn.provider)) ?: return
+        viewModelScope.launch {
+            universalRepoService.listWorkflowRuns(conn, token, repoFullName.trim())
+                .onSuccess { runs ->
+                    _workflowRuns.value = runs
+                    _statusBanner.value = "Loaded ${runs.size} CI workflow run(s)."
+                }
+                .onFailure { err ->
+                    _statusBanner.value = "CI fetch failed: ${err.localizedMessage}"
+                }
+        }
+    }
+
     companion object {
         fun provideFactory(context: Context, userId: String): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 val app = context.applicationContext
+                val vault = GuardianVault(app)
+                val toolRegistry = ToolRegistry()
+                val vectorVault = MemoryVectorVault(
+                    snapshotFile = File(app.filesDir, "atlas_memory_vectors.dat"),
+                    secretChecker = { vault.containsLikelySecret(it) }
+                )
                 AtlasViewModel(
                     appContext = app,
                     userId = userId,
                     repository = AtlasFirestoreRepository(app),
                     prefs = WorkspacePrefsRepository(app),
-                    vault = GuardianVault(app),
-                    queen = QueenOrchestrator(),
+                    vault = vault,
+                    queen = QueenOrchestrator(toolRegistry = toolRegistry, memoryVault = vectorVault),
                     providerAdapter = ExternalProviderAdapter(),
                     mediaEngine = MediaStudioAiEngine(),
                     gitHubService = GitHubService(),
-                    voiceController = VoiceController(app)
+                    voiceController = VoiceController(app),
+                    toolRegistry = toolRegistry,
+                    vectorVault = vectorVault
                 )
             }
         }

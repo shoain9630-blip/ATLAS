@@ -27,12 +27,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.automation.AtlasNotificationHelper
 import com.example.core.model.AtlasDestination
 import com.example.core.model.DefaultCatalog
+import com.example.core.security.PermissionProfile
 import com.example.core.security.signOutAtlas
 import com.example.ui.AtlasViewModel
+import com.example.ui.components.AppearanceCustomizerSection
 import com.example.ui.components.AtlasCard
 import com.example.ui.components.StatusPill
+import com.example.ui.components.WakeWordSettingsPanel
 import com.example.ui.theme.AtlasMonoFont
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
@@ -40,7 +44,8 @@ import com.google.firebase.auth.auth
 @Composable
 fun SettingsScreen(viewModel: AtlasViewModel) {
     BackHandler { viewModel.navigateTo(AtlasDestination.HOME) }
-    val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+    val themePrefs by viewModel.themePreferences.collectAsStateWithLifecycle()
+    val wakePrefs by viewModel.wakeWordPreferences.collectAsStateWithLifecycle()
     val autoMem by viewModel.autoMemoryExtract.collectAsStateWithLifecycle()
     val termApprove by viewModel.requireTerminalApproval.collectAsStateWithLifecycle()
     val autoTts by viewModel.autoSpeakReplies.collectAsStateWithLifecycle()
@@ -49,15 +54,27 @@ fun SettingsScreen(viewModel: AtlasViewModel) {
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        AtlasCard {
-            Text("Appearance Theme", style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("DARK", "LIGHT", "SYSTEM").forEach { mode ->
-                    FilterChip(selected = themeMode == mode, onClick = { viewModel.setThemeMode(mode) }, label = { Text(mode) })
-                }
-            }
-        }
+        AppearanceCustomizerSection(
+            preferences = themePrefs,
+            onModeChange = { viewModel.setThemeMode(it.storageKey) },
+            onAccentPresetChange = { viewModel.setAccentPreset(it) },
+            onCustomHexApply = { viewModel.setCustomAccentHex(it) },
+            onAmoledChange = { viewModel.setAmoledDark(it) },
+            onHighContrastChange = { viewModel.setHighContrast(it) },
+            onDynamicColorChange = { viewModel.setUseDynamicColor(it) },
+            onSurfaceTintChange = { viewModel.setSurfaceTint(it) },
+            onCornerStyleChange = { viewModel.setCornerStyle(it) },
+            onFontScaleChange = { viewModel.setFontScale(it) },
+            onReset = { viewModel.resetThemePreferences() }
+        )
+        WakeWordSettingsPanel(
+            preferences = wakePrefs,
+            onPhraseChange = { viewModel.setWakeWordPhrase(it) },
+            onSensitivityChange = { viewModel.setWakeWordSensitivity(it) },
+            onContinuousToggle = { viewModel.setWakeWordContinuousListening(it) },
+            onChimeToggle = { viewModel.setWakeWordChime(it) },
+            onPermissionDenied = { viewModel.showBanner(it) }
+        )
         AtlasCard {
             Text("Intelligence & Voice", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(6.dp))
@@ -194,8 +211,10 @@ fun ProfileScreen(viewModel: AtlasViewModel) {
 @Composable
 fun SecurityVaultScreen(viewModel: AtlasViewModel) {
     BackHandler { viewModel.navigateTo(AtlasDestination.HOME) }
+    val context = LocalContext.current
     val logs by viewModel.auditLogs.collectAsStateWithLifecycle()
     val vaultKeys = remember { viewModel.vault.listSecretKeys() }
+    val notifGranted = remember { AtlasNotificationHelper.hasNotificationPermission(context) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
@@ -212,6 +231,12 @@ fun SecurityVaultScreen(viewModel: AtlasViewModel) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary
                 )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Notifications (POST_NOTIFICATIONS): ${if (notifGranted) "GRANTED" else "NOT GRANTED — manage in Automation Hub"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (notifGranted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Spacer(Modifier.height(8.dp))
                 if (vaultKeys.isEmpty()) {
                     Text("No external API keys stored yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -219,6 +244,15 @@ fun SecurityVaultScreen(viewModel: AtlasViewModel) {
                     vaultKeys.forEach { k ->
                         Text("• $k : ${viewModel.vault.getMaskedPreview(k)}", fontFamily = AtlasMonoFont, style = MaterialTheme.typography.labelSmall)
                     }
+                }
+                Spacer(Modifier.height(10.dp))
+                FilledTonalButton(
+                    onClick = { viewModel.navigateTo(AtlasDestination.ANALYTICS) },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("open_export_hub_button")
+                ) {
+                    Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Export Decrypted Logs (JSON / MD)")
                 }
             }
         }
@@ -243,6 +277,9 @@ fun SecurityVaultScreen(viewModel: AtlasViewModel) {
 fun SystemStatusScreen(viewModel: AtlasViewModel) {
     BackHandler { viewModel.navigateTo(AtlasDestination.HOME) }
     val items by viewModel.healthItems.collectAsStateWithLifecycle()
+    val resources by viewModel.deviceResources.collectAsStateWithLifecycle()
+    val lastCrash by viewModel.lastCrash.collectAsStateWithLifecycle()
+    val profile by viewModel.permissionProfile.collectAsStateWithLifecycle()
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
@@ -251,9 +288,93 @@ fun SystemStatusScreen(viewModel: AtlasViewModel) {
     ) {
         item {
             Button(
-                onClick = { viewModel.runSystemHealthCheck() },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            ) { Text("Re-run Live Health Checks") }
+                onClick = {
+                    viewModel.runSystemHealthCheck()
+                    viewModel.refreshDeviceResources()
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("rerun_health_button")
+            ) { Text("Re-run Live Health & Telemetry Checks") }
+        }
+        lastCrash?.let { crash ->
+            item {
+                AtlasCard(contentPadding = 12.dp) {
+                    Text("Crash Recovery Breadcrumb", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.error)
+                    Text(
+                        "${crash.exceptionType} on thread '${crash.threadName}': ${crash.message}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (crash.stackPreview.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            crash.stackPreview.take(360),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = AtlasMonoFont),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = { viewModel.clearLastCrash() },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("clear_crash_button")
+                    ) { Text("Acknowledge & Clear") }
+                }
+            }
+        }
+        item {
+            AtlasCard(contentPadding = 12.dp) {
+                Text("Permission Profile", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    profile.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    PermissionProfile.entries.forEach { p ->
+                        FilterChip(
+                            selected = profile == p,
+                            onClick = { viewModel.setPermissionProfile(p) },
+                            label = { Text(p.label) },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("perm_profile_${p.storageKey.lowercase()}")
+                        )
+                    }
+                }
+            }
+        }
+        item {
+            AtlasCard(contentPadding = 12.dp) {
+                Text("Performance & Resource Telemetry", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "JVM Heap: ${resources.heapUsedMb} / ${resources.heapMaxMb} MB (${resources.heapPercent}%)",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = AtlasMonoFont)
+                )
+                LinearProgressIndicator(
+                    progress = { resources.heapPercent / 100f },
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                )
+                Text(
+                    "Device RAM: ${resources.deviceRamUsedMb} / ${resources.deviceRamTotalMb} MB (${resources.ramPercent}%)${if (resources.lowMemory) " • LOW MEM" else ""}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = AtlasMonoFont)
+                )
+                LinearProgressIndicator(
+                    progress = { resources.ramPercent / 100f },
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                )
+                val batteryText = if (resources.batteryPercent >= 0) {
+                    "Battery: ${resources.batteryPercent}%${if (resources.isCharging) " (Charging)" else ""} • ${resources.batteryTempC}°C"
+                } else {
+                    "Battery: Unavailable on this runtime"
+                }
+                Text(
+                    batteryText,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = AtlasMonoFont),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
         items(items, key = { it.subsystem }) { h ->
             AtlasCard(contentPadding = 12.dp) {

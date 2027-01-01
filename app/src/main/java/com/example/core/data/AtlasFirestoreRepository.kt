@@ -10,7 +10,6 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
-import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -414,18 +413,12 @@ class AtlasFirestoreRepository(private val db: FirebaseFirestore) {
                 "content" to memory.content.trim().take(8000),
                 "tags" to memory.tags.take(10),
                 "importance" to memory.importance.coerceIn(1L, 10L),
-                "sourceChatId" to memory.sourceChatId.take(128),
+                "sourceChatId" to memory.sourceChatId.take(128).ifBlank { null },
                 "relationLinks" to memory.relationLinks.take(10),
-                "projectId" to memory.projectId.take(128),
-                "agentId" to memory.agentId.take(128),
-                "privacy" to memory.privacy,
-                "summary" to memory.summary.take(500),
-                "expiresAtEpochMs" to memory.expiresAtEpochMs.coerceAtLeast(0L),
-                "fingerprint" to memory.fingerprint.take(64),
-                "createdAt" to (memory.createdAt ?: FieldValue.serverTimestamp()),
+                "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null }
-            ref.set(payload, SetOptions.merge()).await()
+            ref.set(payload).await()
             Result.success(docId)
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
@@ -434,53 +427,22 @@ class AtlasFirestoreRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun updateMemory(memory: MemoryRecord): Result<Unit> {
-        var path = "users/memories/${memory.id}"
+    suspend fun updateMemoryRelations(memoryId: String, relationLinks: List<String>): Result<Unit> {
+        var path = "users/memories/$memoryId"
         return try {
             val uid = requireUserId()
-            require(memory.id.isNotBlank()) { "Memory ID is required for update." }
-            val ref = userDoc(uid).collection("memories").document(memory.id)
+            val ref = userDoc(uid).collection("memories").document(memoryId)
             path = ref.path
-            val updates = mapOf(
-                "category" to memory.category,
-                "title" to memory.title.trim().take(200),
-                "content" to memory.content.trim().take(8000),
-                "tags" to memory.tags.take(10),
-                "importance" to memory.importance.coerceIn(1L, 10L),
-                "sourceChatId" to memory.sourceChatId.take(128).ifBlank { null },
-                "relationLinks" to memory.relationLinks.take(10),
-                "projectId" to memory.projectId.take(128),
-                "agentId" to memory.agentId.take(128),
-                "privacy" to memory.privacy,
-                "summary" to memory.summary.take(500),
-                "expiresAtEpochMs" to memory.expiresAtEpochMs.coerceAtLeast(0L),
-                "fingerprint" to memory.fingerprint.take(64),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            ref.update(updates).await()
+            ref.update(
+                mapOf(
+                    "relationLinks" to relationLinks.distinct().take(10),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
             Result.success(Unit)
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun pruneExpiredMemories(nowEpochMs: Long = System.currentTimeMillis()): Result<Int> {
-        var path = "users/memories"
-        return try {
-            val uid = requireUserId()
-            val collection = userDoc(uid).collection("memories")
-            val expired = collection.whereGreaterThan("expiresAtEpochMs", 0L)
-                .whereLessThanOrEqualTo("expiresAtEpochMs", nowEpochMs).limit(400).get().await()
-            if (expired.isEmpty) return Result.success(0)
-            val batch = db.batch()
-            expired.documents.forEach { batch.delete(it.reference) }
-            batch.commit().await()
-            Result.success(expired.size())
-        } catch (e: CancellationException) { throw e }
-        catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
     }
@@ -642,6 +604,31 @@ class AtlasFirestoreRepository(private val db: FirebaseFirestore) {
                 put("updatedAt", FieldValue.serverTimestamp())
             }
             ref.update(safe).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setProviderRole(targetId: String, allProviderIds: List<String>, asDefault: Boolean): Result<Unit> {
+        var path = "users/providers/$targetId"
+        return try {
+            val uid = requireUserId()
+            val batch = db.batch()
+            val fieldName = if (asDefault) "defaultProvider" else "fallbackProvider"
+            allProviderIds.forEach { pid ->
+                val ref = userDoc(uid).collection("providers").document(pid)
+                batch.update(
+                    ref,
+                    mapOf(
+                        fieldName to (pid == targetId),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {

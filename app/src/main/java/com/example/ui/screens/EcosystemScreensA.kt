@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.model.*
 import com.example.ui.AtlasViewModel
+import com.example.ui.components.AgentBenchmarkPanel
 import com.example.ui.components.AtlasCard
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.StatusPillFromString
@@ -347,16 +348,75 @@ fun AgentCouncilScreen(viewModel: AtlasViewModel) {
 fun ModelCenterScreen(viewModel: AtlasViewModel) {
     BackHandler { viewModel.navigateTo(AtlasDestination.HOME) }
     val providers by viewModel.providers.collectAsStateWithLifecycle()
+    val telemetryPoints by viewModel.telemetryPoints.collectAsStateWithLifecycle()
+    val feedbackRecords by viewModel.learningFeedback.collectAsStateWithLifecycle()
+    val ollamaModels by viewModel.ollamaModels.collectAsStateWithLifecycle()
+    val ollamaStatus by viewModel.ollamaStatus.collectAsStateWithLifecycle()
+    val ollamaBusy by viewModel.ollamaBusy.collectAsStateWithLifecycle()
     var editTarget by remember { mutableStateOf<ProviderConfig?>(null) }
     var showAdd by remember { mutableStateOf(false) }
+    var filterMode by remember { mutableStateOf("ALL") }
+    var activeTab by remember { mutableIntStateOf(0) }
+    var vaultRefreshTick by remember { mutableIntStateOf(0) }
+    var ollamaUrlInput by remember { mutableStateOf("http://10.0.2.2:11434") }
+    var ollamaModelPull by remember { mutableStateOf("qwen2.5:3b") }
+    var showOllamaManager by remember { mutableStateOf(false) }
+
+    val localTypes = remember { setOf(ProviderType.OLLAMA.name, ProviderType.LOCAL_SERVER.name) }
+    val filteredProviders = remember(providers, filterMode) {
+        providers.filter { p ->
+            when (filterMode) {
+                "LOCAL" -> p.providerType in localTypes
+                "CLOUD" -> p.providerType !in localTypes
+                else -> true
+            }
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        PrimaryTabRow(selectedTabIndex = activeTab) {
+            Tab(
+                selected = activeTab == 0,
+                onClick = { activeTab = 0 },
+                text = { Text("Providers (${providers.size})") },
+                modifier = Modifier.testTag("model_center_tab_providers")
+            )
+            Tab(
+                selected = activeTab == 1,
+                onClick = { activeTab = 1 },
+                text = { Text("Benchmarks (${telemetryPoints.map { it.selectedAgent }.distinct().size})") },
+                modifier = Modifier.testTag("model_center_tab_benchmarks")
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+
+        if (activeTab == 1) {
+            AgentBenchmarkPanel(
+                telemetryPoints = telemetryPoints,
+                feedbackRecords = feedbackRecords,
+                onDispatchRun = { viewModel.navigateTo(AtlasDestination.QUEEN_DASHBOARD) }
+            )
+        } else {
         Text(
-            "API keys are encrypted exclusively on-device in Android Keystore Guardian Vault and never written to Firestore.",
+            "Configure and switch between local & cloud AI models. API keys are encrypted exclusively on-device in Android Keystore Guardian Vault.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(vertical = 8.dp)
+            modifier = Modifier.padding(top = 4.dp, bottom = 6.dp)
         )
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf("ALL" to "All (${providers.size})", "CLOUD" to "Cloud", "LOCAL" to "Local / Ollama").forEach { (key, label) ->
+                FilterChip(
+                    selected = filterMode == key,
+                    onClick = { filterMode = key },
+                    label = { Text(label) },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("model_filter_${key.lowercase()}")
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
         Button(
             onClick = { showAdd = true },
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("add_provider_button")
@@ -365,39 +425,198 @@ fun ModelCenterScreen(viewModel: AtlasViewModel) {
             Spacer(Modifier.width(8.dp))
             Text("Add Model Provider / Local Server")
         }
-        Spacer(Modifier.height(10.dp))
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
-            items(providers, key = { it.id }) { p ->
-                AtlasCard {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(p.name, style = MaterialTheme.typography.titleMedium)
-                            Text("${p.modelId} • ${p.capability}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                        }
-                        StatusPillFromString(p.status)
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "Endpoint: ${p.baseUrl.ifBlank { "Not configured" }}${if (p.lastLatencyMs > 0) " • ${p.lastLatencyMs}ms" else ""}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+        Spacer(Modifier.height(6.dp))
+        OutlinedButton(
+            onClick = { showOllamaManager = !showOllamaManager },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("toggle_ollama_manager_button")
+        ) {
+            Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(if (showOllamaManager) "Hide Local Ollama Manager" else "Manage Local Ollama Models (Pull / List / Delete)")
+        }
+        if (showOllamaManager) {
+            Spacer(Modifier.height(6.dp))
+            AtlasCard(contentPadding = 12.dp) {
+                Text("Local Ollama Model Manager", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "Connect to a real Ollama daemon (loopback HTTP or HTTPS tunnel). No models are faked if unreachable.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = ollamaUrlInput,
+                    onValueChange = { ollamaUrlInput = it },
+                    label = { Text("Ollama Server URL") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("ollama_url_input")
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = ollamaModelPull,
+                        onValueChange = { ollamaModelPull = it },
+                        label = { Text("Model Tag (e.g. qwen2.5:3b)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("ollama_pull_input")
                     )
-                    if (p.lastError.isNotBlank()) {
-                        Text("Last error: ${p.lastError}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { viewModel.testProvider(p, runInference = false) }) { Text("Test Connect") }
-                        FilledTonalButton(onClick = { viewModel.testProvider(p, runInference = true) }) { Text("Test Inference") }
-                        if (p.providerType != ProviderType.FIREBASE_AI.name) {
-                            OutlinedButton(onClick = { editTarget = p }) { Text("Configure") }
-                            IconButton(onClick = { viewModel.deleteProvider(p.id) }) {
-                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Remove provider", tint = MaterialTheme.colorScheme.error)
+                    FilledTonalButton(
+                        onClick = { viewModel.pullOllamaModel(ollamaUrlInput, ollamaModelPull) },
+                        enabled = !ollamaBusy && ollamaModelPull.isNotBlank(),
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("ollama_pull_button")
+                    ) { Text("Pull") }
+                }
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = { viewModel.refreshOllamaModels(ollamaUrlInput) },
+                    enabled = !ollamaBusy,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("ollama_list_button")
+                ) { Text(if (ollamaBusy) "Working..." else "List Installed Models (/api/tags)") }
+                ollamaStatus?.let { st ->
+                    Spacer(Modifier.height(6.dp))
+                    Text(st, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                }
+                if (ollamaModels.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    ollamaModels.forEach { m ->
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(m.name, style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    "${m.sizeGbLabel}${if (m.parameterSize.isNotBlank()) " • ${m.parameterSize}" else ""}${if (m.quantization.isNotBlank()) " • ${m.quantization}" else ""}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(onClick = { viewModel.deleteOllamaModel(ollamaUrlInput, m.name) }) {
+                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete local model", tint = MaterialTheme.colorScheme.error)
                             }
                         }
                     }
                 }
             }
+        }
+        Spacer(Modifier.height(10.dp))
+        if (filteredProviders.isEmpty()) {
+            EmptyStatePanel(
+                icon = Icons.Outlined.Memory,
+                title = "No matching providers",
+                subtitle = "Add a local Ollama server or cloud OpenAI-compatible provider."
+            )
+        } else {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
+                items(filteredProviders, key = { it.id }) { p ->
+                    val isLocal = p.providerType in localTypes
+                    val hasKey = remember(p.id, vaultRefreshTick) { viewModel.hasProviderApiKey(p.id) }
+                    val keyPreview = remember(p.id, vaultRefreshTick) { viewModel.getProviderKeyPreview(p.id) }
+                    AtlasCard {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(p.name, style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    "${if (isLocal) "LOCAL" else "CLOUD"} • ${p.modelId} • ${p.capability}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            StatusPillFromString(p.status)
+                        }
+                        if (p.defaultProvider || p.fallbackProvider) {
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (p.defaultProvider) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                        shape = RoundedCornerShape(6.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Star, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("ACTIVE DEFAULT", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                        }
+                                    }
+                                }
+                                if (p.fallbackProvider) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        shape = RoundedCornerShape(6.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        ) {
+                                            Icon(Icons.Outlined.Security, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("FALLBACK", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Endpoint: ${p.baseUrl.ifBlank { "Managed by Firebase AI Logic" }}${if (p.lastLatencyMs > 0) " • ${p.lastLatencyMs}ms" else ""}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (p.providerType != ProviderType.FIREBASE_AI.name) {
+                            Text(
+                                "Vault Key: $keyPreview",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (hasKey) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (p.lastError.isNotBlank()) {
+                            Text("Last error: ${p.lastError}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (!p.defaultProvider) {
+                                FilledTonalButton(
+                                    onClick = { viewModel.setDefaultProvider(p) },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) { Text("Set Default") }
+                            }
+                            if (!p.fallbackProvider) {
+                                OutlinedButton(
+                                    onClick = { viewModel.setFallbackProvider(p) },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) { Text("Set Fallback") }
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.testProvider(p, runInference = false) },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) { Text("Test Connect") }
+                            FilledTonalButton(
+                                onClick = { viewModel.testProvider(p, runInference = true) },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) { Text("Test Inference") }
+                            if (p.providerType != ProviderType.FIREBASE_AI.name) {
+                                OutlinedButton(
+                                    onClick = { editTarget = p },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) { Text("Configure") }
+                                if (hasKey) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            viewModel.clearProviderApiKey(p.id)
+                                            vaultRefreshTick++
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) { Text("Clear Key") }
+                                }
+                                IconButton(onClick = { viewModel.deleteProvider(p.id); vaultRefreshTick++ }) {
+                                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "Remove provider", tint = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         }
     }
 
@@ -441,6 +660,7 @@ fun ModelCenterScreen(viewModel: AtlasViewModel) {
                 TextButton(onClick = {
                     if (name.isNotBlank() && modelId.isNotBlank()) {
                         viewModel.saveProviderConfig(current?.id, name, type, baseUrl, modelId, capability, apiKey)
+                        vaultRefreshTick++
                         showAdd = false; editTarget = null
                     }
                 }) { Text("Save") }

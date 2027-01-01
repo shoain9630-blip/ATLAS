@@ -3,12 +3,14 @@ package com.example.core.ai
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import android.os.Build
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.util.Log
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
 
 private const val TAG = "VoiceController"
@@ -23,6 +25,8 @@ class VoiceController(context: Context) {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var speechRecognizer: SpeechRecognizer? = null
+    private val _lastRmsDb = MutableStateFlow(0f)
+    val lastRmsDb: StateFlow<Float> = _lastRmsDb.asStateFlow()
 
     init {
         try {
@@ -39,12 +43,6 @@ class VoiceController(context: Context) {
 
     fun isSpeechRecognitionAvailable(): Boolean = try {
         SpeechRecognizer.isRecognitionAvailable(appContext)
-    } catch (_: Exception) {
-        false
-    }
-
-    fun isOnDeviceSpeechRecognitionAvailable(): Boolean = try {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext)
     } catch (_: Exception) {
         false
     }
@@ -72,7 +70,7 @@ class VoiceController(context: Context) {
         onResult: (String) -> Unit,
         onError: (String) -> Unit,
         onEnd: () -> Unit,
-        onPartialResult: (String) -> Unit = {}
+        onRmsChanged: ((Float) -> Unit)? = null
     ) {
         if (!isSpeechRecognitionAvailable()) {
             onError("On-device speech recognition is unavailable on this device.")
@@ -81,15 +79,14 @@ class VoiceController(context: Context) {
         }
         try {
             stopListening()
-            speechRecognizer = if (isOnDeviceSpeechRecognitionAvailable()) {
-                SpeechRecognizer.createOnDeviceSpeechRecognizer(appContext)
-            } else {
-                SpeechRecognizer.createSpeechRecognizer(appContext)
-            }.apply {
+            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(appContext).apply {
                 setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) = Unit
                     override fun onBeginningOfSpeech() = Unit
-                    override fun onRmsChanged(rmsdB: Float) = Unit
+                    override fun onRmsChanged(rmsdB: Float) {
+                        _lastRmsDb.value = rmsdB
+                        onRmsChanged?.invoke(rmsdB)
+                    }
                     override fun onBufferReceived(buffer: ByteArray?) = Unit
                     override fun onEndOfSpeech() { onEnd() }
                     override fun onError(error: Int) {
@@ -110,16 +107,13 @@ class VoiceController(context: Context) {
                         if (text.isNotBlank()) onResult(text) else onError("No speech detected.")
                         onEnd()
                     }
-                    override fun onPartialResults(partialResults: Bundle?) {
-                        partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            ?.firstOrNull()?.takeIf { it.isNotBlank() }?.let(onPartialResult)
-                    }
+                    override fun onPartialResults(partialResults: Bundle?) = Unit
                     override fun onEvent(eventType: Int, params: Bundle?) = Unit
                 })
             }
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             }
             speechRecognizer?.startListening(intent)
@@ -144,5 +138,14 @@ class VoiceController(context: Context) {
         stopSpeaking()
         tts?.shutdown()
         tts = null
+    }
+
+    companion object {
+        /**
+         * Normalizes Android SpeechRecognizer.onRmsChanged values (roughly -2 dB .. +10 dB)
+         * into a bounded 0f..1f amplitude suitable for Compose waveform visualizers.
+         */
+        fun normalizeSpeechRmsDb(rmsdB: Float): Float =
+            ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
     }
 }

@@ -284,7 +284,7 @@ class ToolRuntimeCoordinator(
                 refreshHistory()
                 return ToolResult(result.success, result.output, result.error.orEmpty())
             }
-        })
+        }, userId, workspaceRoot.absolutePath)
     }
 
     private companion object {

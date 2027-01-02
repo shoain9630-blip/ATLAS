@@ -1,6 +1,9 @@
 package com.example.core.ai
 
 import android.graphics.Bitmap
+import com.example.core.execution.AtlasTool
+import com.example.core.execution.ToolExecutionContext
+import org.json.JSONObject
 import android.util.Log
 import com.example.core.data.MemoryVectorVault
 import com.example.core.model.AgentDefinition
@@ -66,6 +69,42 @@ class QueenOrchestrator(
     private val toolRegistry: ToolRegistry = ToolRegistry(),
     private val memoryVault: MemoryVectorVault = MemoryVectorVault()
 ) {
+    /** Exposes an approved runtime tool to QUEEN discovery and delegates execution to its existing guarded handler. */
+    fun registerTool(tool: AtlasTool, userId: String, workspaceRoot: String) {
+        val source = tool.descriptor
+        toolRegistry.registerTool(
+            ToolDescriptor(
+                id = source.id,
+                name = source.name,
+                category = "Tools",
+                description = source.description,
+                keywords = source.name.lowercase().split(Regex("\\s+")).filter { it.length > 1 },
+                intents = listOf("TOOL_EXECUTION"),
+                riskLevel = ToolRiskLevel.REQUIRES_APPROVAL
+            )
+        ) { raw ->
+            runCatching {
+                val json = JSONObject(raw)
+                val parameters = buildMap {
+                    val keys = json.keys()
+                    while (keys.hasNext()) {
+                        val key = keys.next()
+                        put(key, json.opt(key)?.toString().orEmpty())
+                    }
+                }
+                val result = tool.execute(
+                    ToolExecutionContext(
+                        userId = userId,
+                        workspaceRoot = workspaceRoot,
+                        parameters = parameters,
+                        permissions = setOf(source.permission)
+                    )
+                )
+                check(result.success) { result.error.ifBlank { result.output } }
+                result.output
+            }
+        }
+    }
 
     private fun buildModel(
         modelName: String,
